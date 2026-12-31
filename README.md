@@ -1,5 +1,9 @@
 # hyprc-blur - cursor but blurry (and cooler)
 
+<p align="center">
+  <img src="assets/demo.gif" width="800" alt="hyprc-blur in action">
+</p>
+
 A motion blur plugin for [Hyprland](https://github.com/hyprwm/Hyprland) that gives your cursor a customizable blur trail.
 
 Built around temporal motion integration and Gaussian blur, with configurable trail length, fade, opacity and speed response(ooh shiny).
@@ -26,6 +30,8 @@ hyprpm reload
 ## Configuration
 
 Configure the plugin in your `hyprland.lua` under `plugin.cursor_blur`.
+
+Check out [`examples/hyprland.lua`](examples/hyprland.lua) for a configuration example.
 
 Changes can be applied with `hyprctl reload`.
 
