@@ -1,0 +1,9 @@
+[repository]
+name = "hypr-cursor-blur"
+authors = ["local"]
+
+[hypr-cursor-blur]
+description = "Temporally integrated Gaussian motion blur for the Hyprland software cursor"
+authors = ["local"]
+output = "build/hypr-cursor-blur.so"
+build = ["make clean", "make plugin"]
