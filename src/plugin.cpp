@@ -40,7 +40,7 @@
 namespace {
 using namespace std::chrono_literals;
 
-constexpr const char* PLUGIN_NAME = "hypr-cursor-blur";
+constexpr const char* PLUGIN_NAME = "hyprc-blur";
 constexpr const char* PLUGIN_VERSION = "0.7.1-exposure-fast";
 
 // Config keys exposed under plugin:cursor_blur:* for Hyprland Lua config:
@@ -270,7 +270,7 @@ void reportStageOnce(const std::string& key, const std::string& message,
                      const CHyprColor& color = CHyprColor{0.2, 0.65, 1.0, 1.0}) {
     if (!g_pluginHandle || !g_reportedStages.insert(key).second)
         return;
-    HyprlandAPI::addNotification(g_pluginHandle, "[hypr-cursor-blur] " + message, color, 6500);
+    HyprlandAPI::addNotification(g_pluginHandle, "[hyprc-blur] " + message, color, 6500);
 }
 
 void addClippedMonitorDamage(const PHLMONITOR& monitor, const CBox& box) {
@@ -1044,9 +1044,9 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     const std::string clientHash = __hyprland_api_get_client_hash();
     if (compositorHash != clientHash) {
         HyprlandAPI::addNotification(handle,
-                                     "[hypr-cursor-blur] Hyprland header mismatch; plugin refused to load.",
+                                     "[hyprc-blur] Hyprland header mismatch; plugin refused to load.",
                                      CHyprColor{1.0, 0.2, 0.2, 1.0}, 7000);
-        throw std::runtime_error("hypr-cursor-blur: Hyprland header hash mismatch");
+        throw std::runtime_error("hyprc-blur: Hyprland header hash mismatch");
     }
 
     try {
@@ -1087,13 +1087,13 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     } catch (const std::exception& e) {
         cleanup();
         HyprlandAPI::addNotification(handle,
-                                     std::string("[hypr-cursor-blur] Initialization failed: ") + e.what(),
+                                     std::string("[hyprc-blur] Initialization failed: ") + e.what(),
                                      CHyprColor{1.0, 0.2, 0.2, 1.0}, 9000);
         throw;
     }
 
     HyprlandAPI::addNotification(handle,
-                                 "[hypr-cursor-blur] v0.7.1 loaded (optimized exposure blur, V2 config plugin:cursor_blur:*).",
+                                 "[hyprc-blur] v0.7.1 loaded (optimized exposure blur, V2 config plugin:cursor_blur:*).",
                                  CHyprColor{0.1, 0.75, 0.35, 1.0}, 5000);
     return {PLUGIN_NAME, "Permanent overlay motion blur for the Hyprland software cursor.", "local", PLUGIN_VERSION};
 }

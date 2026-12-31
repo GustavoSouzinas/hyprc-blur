@@ -1,6 +1,6 @@
 CXX ?= c++
 BUILD_DIR := build
-PLUGIN := $(BUILD_DIR)/hypr-cursor-blur.so
+PLUGIN := $(BUILD_DIR)/hyprc-blur.so
 TEST_BIN := $(BUILD_DIR)/motion_history_test
 RASTER_TEST_BIN := $(BUILD_DIR)/blur_rasterizer_test
 
