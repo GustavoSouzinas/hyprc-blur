@@ -1,44 +1,54 @@
-# hypr-cursor-blur 0.6.1 — Overlay permanente + Config V2 (Hyprland 0.57.2)
+# hyprc-blur - cursor but blurry (and cooler)
 
-Plugin nativo para **Hyprland 0.57.2** que renderiza um rastro real de motion blur (integração temporal + desfoque gaussiano em espaço linear) **sempre por cima** do cursor original.
+A motion blur plugin for [Hyprland](https://github.com/hyprwm/Hyprland) that gives your cursor a customizable blur trail.
 
-## Compilar, testar e carregar
+Built around temporal motion integration and Gaussian blur, with configurable trail length, fade, opacity and speed response(ooh shiny).
+
+I vibecoded this slop for myself, but maybe you'll find it useful too.
+
+## Installation
+
+Install directly through `hyprpm`:
+
+```bash
+hyprpm add https://github.com/GustavoSouzinas/hyprc-blur
+hyprpm enable hyprc-blur
+hyprpm reload
+```
+
+To update:
+
+```bash
+hyprpm update
+hyprpm reload
+```
+
+## Configuration
+
+Configure the plugin in your `hyprland.lua` under `plugin.cursor_blur`.
+
+Changes can be applied with `hyprctl reload`.
+
+| Option | Type | Default | Description |
+|---|---|---:|---|
+| `enabled` | bool | `true` | Enables or disables the effect. |
+| `exposure` | int (ms) | `10` | Temporal integration window. |
+| `fade_time` | int (ms) | `18` | Trail fade-out duration after movement stops. |
+| `max_length` | float (px) | `180.0` | Maximum trail length in logical pixels. |
+| `gaussian_sigma` | float (px) | `0.3` | Gaussian blur softness. |
+| `opacity` | float | `3.5` | Overall trail intensity. |
+| `min_speed` | float (px/s) | `800.0` | Minimum speed required to activate the effect. |
+| `full_speed` | float (px/s) | `1400.0` | Speed at which the effect reaches maximum intensity. |
+| `trail_fade` | float | `1.6` | Controls how quickly older trail samples fade. |
+| `hide_cursor_on_motion` | bool | `true` | Hides the original cursor during sufficiently fast movement. |
+| `hide_speed` | float (px/s) | `830.0` | Speed threshold for hiding the original cursor. |
+
+## Building
 
 ```bash
 make clean
 make test
 make plugin
-hyprctl plugin load "$(realpath build/hypr-cursor-blur.so)"
 ```
 
-Para recarregar parâmetros após editar `~/.config/hypr/hyprland.lua`:
-
-```bash
-hyprctl reload
-```
-
-## Configuração em `hyprland.lua` (API V2)
-
-Consulte `examples/hyprland.lua`. As chaves usam `HyprlandAPI::addConfigValueV2` (`CBoolValue`, `CIntValue`, `CFloatValue`) — compatível diretamente com `hyprland.lua`.
-
-| Parâmetro (`plugin:cursor_blur:*`) | Tipo | Padrão | Efeito visual |
-| --- | --- | --- | --- |
-| `enabled` | bool | `true` | Ativa/desativa o rastro instantaneamente (limpa o rastro anterior ao desativar). |
-| `exposure` | int (ms) | `60` | Janela temporal integrada no rastro. |
-| `fade_time` | int (ms) | `120` | Duração do desaparecimento após o cursor parar (independente de `exposure`). |
-| `max_length` | float (px) | `80.0` | Comprimento máximo do rastro em pixels lógicos. |
-| `gaussian_sigma` | float (px) | `2.0` | Suavidade espacial das bordas do rastro. |
-| `opacity` | float | `0.85` | Opacidade/ganho geral do rastro. |
-| `min_speed` | float (px/s) | `120.0` | Velocidade mínima para iniciar o efeito. |
-| `full_speed` | float (px/s) | `1600.0` | Velocidade na qual o efeito atinge intensidade máxima. |
-| `trail_fade` | float | `1.6` | Expoente de decaimento da cauda (maior = ponta antiga some mais rápido). |
-
-## Validação local recomendada no Arch Linux
-
-Como os headers do Hyprland `0.57.2` e uma sessão gráfica real não estavam disponíveis no ambiente de build, valide localmente:
-
-1. `make plugin` sem erros (verificando especialmente `readV2Value` com `BoolValue.hpp` / `IntValue.hpp` / `FloatValue.hpp`).
-2. `hyprctl plugin load` e `hyprctl reload` após alterar `plugin.cursor_blur` em `hyprland.lua`.
-3. Cursor original sempre visível e intacto com rastro por cima em movimentos lentos e rápidos.
-4. Desaparecimento suave quando o cursor para (`fade_time > exposure`) e ausência de trabalho em repouso.
-5. Desativação (`enabled = false`), reativação (`enabled = true`), múltiplos monitores e `hyprctl plugin unload`.
+Requires Hyprland 0.57.2 development headers and a C++23 compiler.

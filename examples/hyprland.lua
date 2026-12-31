@@ -1,5 +1,3 @@
--- Configuração do hypr-cursor-blur 0.7.1-exposure-fast
--- Valores padrão já compilados no plugin (pode alterar ao vivo com `hyprctl reload`).
 
 local function is_plugin_loaded(name)
     for _, p in pairs(hl.get_loaded_plugins()) do

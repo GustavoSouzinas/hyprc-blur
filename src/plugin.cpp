@@ -1095,7 +1095,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     HyprlandAPI::addNotification(handle,
                                  "[hyprc-blur] v0.7.1 loaded (optimized exposure blur, V2 config plugin:cursor_blur:*).",
                                  CHyprColor{0.1, 0.75, 0.35, 1.0}, 5000);
-    return {PLUGIN_NAME, "Permanent overlay motion blur for the Hyprland software cursor.", "local", PLUGIN_VERSION};
+    return {PLUGIN_NAME, "Native hyprpm motion blur plugin for the cursor", "GustavoSouzinas", PLUGIN_VERSION};
 }
 
 APICALL EXPORT void PLUGIN_EXIT() {

@@ -1,9 +1,9 @@
 [repository]
 name = "hyprc-blur"
-authors = ["local"]
+authors = ["GustavoSouzinas"]
 
 [hyprc-blur]
 description = "Blur for the hyprland cursor"
-authors = ["local"]
+authors = ["GustavoSouzinas"]
 output = "build/hyprc-blur.so"
 build = ["make clean", "make plugin"]
