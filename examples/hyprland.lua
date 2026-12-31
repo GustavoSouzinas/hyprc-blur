@@ -1,3 +1,5 @@
+--Double check so this goes well with your config, i will update this later
+
 
 local function is_plugin_loaded(name)
     for _, p in pairs(hl.get_loaded_plugins()) do
