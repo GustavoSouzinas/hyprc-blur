@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-echo "=== hypr-cursor-blur local validation ==="
+echo "=== hyprc-blur local validation ==="
 echo "Project: $ROOT_DIR"
 
 if ! command -v hyprctl >/dev/null 2>&1; then
@@ -32,7 +32,7 @@ echo
 echo "--- Building plugin (not loaded automatically) ---"
 make plugin
 
-PLUGIN_PATH="$(realpath build/hypr-cursor-blur.so)"
+PLUGIN_PATH="$(realpath build/hyprc-blur.so)"
 echo
 echo "SUCCESS: built $PLUGIN_PATH"
 echo "The plugin was NOT loaded automatically."

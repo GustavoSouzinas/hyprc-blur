@@ -10,7 +10,7 @@ local function is_plugin_loaded(name)
     return false
 end
 
-if is_plugin_loaded("hypr-cursor-blur") then
+if is_plugin_loaded("hyprc-blur") then
     hl.config({
         plugin = {
             cursor_blur = {
