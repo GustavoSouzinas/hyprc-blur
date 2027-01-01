@@ -67,6 +67,11 @@ MotionHistory::MotionHistory(BlurConfig config) {
 }
 
 void MotionHistory::setConfig(const BlurConfig& config) {
+    if (!std::isfinite(config.minSpeed) || !std::isfinite(config.fullSpeed) ||
+        !std::isfinite(config.maxLength) || !std::isfinite(config.opacity) ||
+        !std::isfinite(config.oldSampleFade) || !std::isfinite(config.stationaryEpsilon) ||
+        !std::isfinite(config.gaussianSigma))
+        throw std::invalid_argument("blur configuration values must be finite");
     if (config.samples < 2 || config.samples > 64)
         throw std::invalid_argument("samples must be between 2 and 64");
     if (config.exposure.count() <= 0 || config.fadeTime.count() <= 0)
@@ -90,6 +95,9 @@ const BlurConfig& MotionHistory::config() const noexcept {
 }
 
 void MotionHistory::push(Vec2 position, TimePoint time) {
+    if (!std::isfinite(position.x) || !std::isfinite(position.y))
+        return;
+
     // Input timestamps are expected to be monotonic. Ignore duplicate or older
     // timestamps rather than letting a bad sample poison velocity calculations.
     if (!m_points.empty() && time <= m_points.back().time)
