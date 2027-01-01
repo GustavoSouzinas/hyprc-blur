@@ -25,10 +25,10 @@ synchronizes them on initialization and configuration reload. Runtime
 values are sanitized before use. The `debug` option controls diagnostic
 notifications and defaults to false.
 
-The plugin locks software cursors while loaded so the render hook can
-observe them. Disabling the effect clears the previous trail and stops
-the fade timer. Unloading disconnects listeners, removes hooks and the
-timer, clears caches and releases the software cursor lock. Output
+The plugin uses software cursors so the render hook can observe them.
+Disabling the effect clears the previous trail and stops the fade timer.
+Unloading disconnects listeners, removes hooks and the timer, clears caches
+and releases the software cursor lock. Output
 textures and damage bounds are tracked by monitor name and pruned when
 monitors disconnect.
 
