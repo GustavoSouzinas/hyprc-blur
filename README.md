@@ -1,4 +1,4 @@
-# hyprc-blur - cursor but blurry (and cooler)
+# hyprc-blur
 
 <p align="center">
   <img src="assets/demo.gif" width="800" alt="hyprc-blur in action">
@@ -6,9 +6,7 @@
 
 A motion blur plugin for [Hyprland](https://github.com/hyprwm/Hyprland) that gives your cursor a customizable blur trail.
 
-Built around temporal motion integration and Gaussian blur, with configurable trail length, fade, opacity and speed response(ooh shiny).
-
-I vibecoded this slop for myself, but maybe you'll find it useful too.
+The trail uses temporal motion integration and optional Gaussian blur. Length, fade, opacity and speed response are configurable.
 
 ## Installation
 
@@ -31,7 +29,7 @@ hyprpm reload
 
 Configure the plugin in your `hyprland.lua` under `plugin.cursor_blur`.
 
-Check out [`examples/hyprland.lua`](examples/hyprland.lua) for a configuration example.
+See [`examples/hyprland.lua`](examples/hyprland.lua) for a configuration example. It applies settings only after the plugin has been loaded through `hyprpm` or another Hyprland plugin-loading method.
 
 Changes can be applied with `hyprctl reload`.
 
@@ -48,6 +46,7 @@ Changes can be applied with `hyprctl reload`.
 | `trail_fade` | float | `1.6` | Controls how quickly older trail samples fade. |
 | `hide_cursor_on_motion` | bool | `true` | Hides the original cursor during sufficiently fast movement. |
 | `hide_speed` | float (px/s) | `830.0` | Speed threshold for hiding the original cursor. |
+| `debug` | bool | `false` | Enables diagnostic notifications. |
 
 ## Building
 
@@ -57,4 +56,13 @@ make test
 make plugin
 ```
 
-Requires Hyprland 0.57.2 development headers and a C++23 compiler.
+Plugin builds require matching Hyprland 0.57.2 development headers, `pkg-config` and a C++23 compiler. The standalone tests use C++20 and do not require Hyprland. Run `scripts/validate-local.sh` in a Hyprland environment for a local build check. It does not load the plugin.
+
+
+## Name proposal
+
+`hyprland-cursor-trail` makes the scope explicit and describes the visible
+motion trail. `hyprcursor-blur` is a shorter alternative if blur is the
+preferred emphasis. The current repository, hyprpm package, binary and
+`plugin.cursor_blur` configuration names remain unchanged. A future rename
+would need a migration plan for existing installations and configuration.

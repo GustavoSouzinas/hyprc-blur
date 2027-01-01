@@ -1,4 +1,4 @@
---Double check so this goes well with your config, i will update this later
+-- Load hyprc-blur with hyprpm before applying these settings.
 
 
 local function is_plugin_loaded(name)
