@@ -226,6 +226,23 @@ PreparedCursor prepareCursor(const std::uint8_t* sourceRGBA, int sourceWidth, in
     return prepared;
 }
 
+const PreparedCursor& PreparedCursorCache::get(const std::uint8_t* sourceRGBA, int sourceWidth, int sourceHeight,
+                                                int cursorWidth, int cursorHeight) {
+    auto it = std::find_if(m_entries.begin(), m_entries.end(), [=](const auto& cursor) {
+        return cursor.width == cursorWidth && cursor.height == cursorHeight;
+    });
+    if (it != m_entries.end()) {
+        std::rotate(it, it + 1, m_entries.end());
+        return m_entries.back();
+    }
+
+    auto cursor = prepareCursor(sourceRGBA, sourceWidth, sourceHeight, cursorWidth, cursorHeight);
+    if (m_entries.size() == MAX_ENTRIES)
+        m_entries.erase(m_entries.begin());
+    m_entries.push_back(std::move(cursor));
+    return m_entries.back();
+}
+
 BlurBitmap rasterizeMotionBlur(const PreparedCursor& cursor, int canvasWidth, int canvasHeight,
                                const std::vector<RasterPoint>& path, double opacity, double gaussianSigma,
                                RasterWorkspace* workspace) {

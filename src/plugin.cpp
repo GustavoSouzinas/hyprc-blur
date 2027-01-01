@@ -131,11 +131,9 @@ struct SourceCache {
     hcb::TimePoint refreshed{};
     std::vector<std::uint8_t> rgbaTopDown;
 
-    // Pre-decoded linear-light premultiplied cursor cached per scaled size
-    // (cursorWidth x cursorHeight), invalidated when identity or pixel content changes.
-    hcb::PreparedCursor prepared;
-    int preparedWidth = 0;
-    int preparedHeight = 0;
+    // A bounded cache avoids re-scaling for every alternating output.
+    hcb::PreparedCursorCache prepared;
+    bool dirty = false;
 
     void clear() noexcept {
         texture.reset();
@@ -150,9 +148,8 @@ struct SourceCache {
         alphaPixels = 0;
         refreshed = {};
         rgbaTopDown.clear();
-        prepared = {};
-        preparedWidth = 0;
-        preparedHeight = 0;
+        prepared.clear();
+        dirty = false;
     }
 };
 
@@ -163,6 +160,7 @@ struct OutputTextureCache {
 };
 
 SourceCache g_sourceCache;
+CHyprSignalListener g_cursorChangedListener;
 std::unordered_map<std::string, OutputTextureCache> g_outputTextures;
 
 using OnMouseMovedFn = void (*)(CInputManager*, IPointer::SMotionEvent);
@@ -541,7 +539,8 @@ const hcb::PreparedCursor* preparedCursorFor(const SP<Render::ITexture>& texture
                                  g_sourceCache.height != height ||
                                  g_sourceCache.drmFormat != drmFormat ||
                                  g_sourceCache.textureType != textureType;
-    const bool periodicRefresh = g_sourceCache.rgbaTopDown.empty() || now - g_sourceCache.refreshed > 500ms;
+    const bool periodicRefresh = g_sourceCache.dirty || g_sourceCache.rgbaTopDown.empty() ||
+                                 now - g_sourceCache.refreshed > 500ms;
 
     if (identityChanged || periodicRefresh) {
         auto pixels = readTextureRGBA(texture);
@@ -562,6 +561,7 @@ const hcb::PreparedCursor* preparedCursorFor(const SP<Render::ITexture>& texture
         g_sourceCache.drmFormat = drmFormat;
         g_sourceCache.textureType = textureType;
         g_sourceCache.refreshed = now;
+        g_sourceCache.dirty = false;
 
         if (!contentUnchanged) {
             std::uint8_t peakAlpha = 0;
@@ -580,9 +580,7 @@ const hcb::PreparedCursor* preparedCursorFor(const SP<Render::ITexture>& texture
             g_sourceCache.rgbaTopDown = std::move(pixels);
             // Invalidate PreparedCursor whenever texture identity OR content changes,
             // even when dimensions stay identical.
-            g_sourceCache.prepared = {};
-            g_sourceCache.preparedWidth = 0;
-            g_sourceCache.preparedHeight = 0;
+            g_sourceCache.prepared.clear();
 
             if (!g_sourceCache.valid) {
                 reportStageOnce("source-alpha-invalid",
@@ -597,23 +595,14 @@ const hcb::PreparedCursor* preparedCursorFor(const SP<Render::ITexture>& texture
     if (!g_sourceCache.valid)
         return nullptr;
 
-    if (!g_sourceCache.prepared.valid() ||
-        g_sourceCache.preparedWidth != cursorWidth ||
-        g_sourceCache.preparedHeight != cursorHeight) {
-        try {
-            g_sourceCache.prepared = hcb::prepareCursor(g_sourceCache.rgbaTopDown.data(),
-                                                        g_sourceCache.width, g_sourceCache.height,
-                                                        cursorWidth, cursorHeight);
-            g_sourceCache.preparedWidth = cursorWidth;
-            g_sourceCache.preparedHeight = cursorHeight;
-        } catch (const std::exception& e) {
-            reportStageOnce("prepare-cursor-failed", std::string("cursor preparation failed: ") + e.what(),
-                            CHyprColor{1.0, 0.2, 0.2, 1.0});
-            return nullptr;
-        }
+    try {
+        return &g_sourceCache.prepared.get(g_sourceCache.rgbaTopDown.data(), g_sourceCache.width,
+                                           g_sourceCache.height, cursorWidth, cursorHeight);
+    } catch (const std::exception& e) {
+        reportStageOnce("prepare-cursor-failed", std::string("cursor preparation failed: ") + e.what(),
+                        CHyprColor{1.0, 0.2, 0.2, 1.0});
+        return nullptr;
     }
-
-    return &g_sourceCache.prepared;
 }
 
 CursorPath buildCursorPath(Pointer::CPointerManager* pointer, const PHLMONITOR& monitor,
@@ -1023,6 +1012,7 @@ void cleanup() {
     g_renderHook = nullptr;
     g_inputHook = nullptr;
 
+    g_cursorChangedListener = {};
     g_sourceCache.clear();
     g_cfg = {};
     g_inputHookNotified = false;
@@ -1067,6 +1057,10 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     try {
         if (!Pointer::mgr())
             throw std::runtime_error("Pointer::mgr() is unavailable");
+
+        g_cursorChangedListener = Pointer::mgr()->m_events.cursorChanged.listen([] {
+            g_sourceCache.dirty = true;
+        });
 
         registerConfig(handle);
         syncConfigFromHyprland();
