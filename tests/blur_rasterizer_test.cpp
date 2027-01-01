@@ -177,7 +177,25 @@ static void testAfterimageHeadOpacityAndOrientation() {
     assert(bmpLong.bgra[headBot + 0] > bmpLong.bgra[headBot + 2]); // blue
 }
 
+static void testPreparedCursorCache() {
+    const std::uint8_t pixel[] = {255, 0, 0, 255};
+    hcb::PreparedCursorCache cache;
+    const auto* firstPixels = cache.get(pixel, 1, 1, 2, 2).pixels.data();
+    cache.get(pixel, 1, 1, 3, 3);
+    cache.get(pixel, 1, 1, 4, 4);
+    cache.get(pixel, 1, 1, 5, 5);
+    assert(cache.size() == 4);
+    assert(cache.get(pixel, 1, 1, 2, 2).pixels.data() == firstPixels);
+    cache.get(pixel, 1, 1, 6, 6);
+    assert(cache.size() == 4);
+    assert(cache.get(pixel, 1, 1, 2, 2).pixels.data() == firstPixels);
+    cache.clear();
+    assert(cache.size() == 0);
+    assert(cache.get(pixel, 1, 1, 2, 2).valid());
+}
+
 int main() {
+    testPreparedCursorCache();
     testStationaryCursorGetsSpatialBlur();
     testLinearMotionProducesOneContinuousExposure();
     testOutputRemainsPremultipliedForHyprlandBlend();

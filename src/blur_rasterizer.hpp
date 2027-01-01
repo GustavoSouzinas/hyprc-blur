@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstddef>
 #include <vector>
 
 namespace hcb {
@@ -67,6 +68,21 @@ struct BlurBitmap {
 // texture or monitor scale changes and reuse the result across frames.
 PreparedCursor prepareCursor(const std::uint8_t* sourceRGBA, int sourceWidth, int sourceHeight,
                              int cursorWidth, int cursorHeight);
+
+// Holds up to four scaled copies of one source image. Clear it whenever the
+// source pixels change. Returned pointers remain valid until the next cache
+// mutation.
+class PreparedCursorCache {
+  public:
+    const PreparedCursor& get(const std::uint8_t* sourceRGBA, int sourceWidth, int sourceHeight,
+                              int cursorWidth, int cursorHeight);
+    void clear() noexcept { m_entries.clear(); }
+    std::size_t size() const noexcept { return m_entries.size(); }
+
+  private:
+    static constexpr std::size_t MAX_ENTRIES = 4;
+    std::vector<PreparedCursor> m_entries;
+};
 
 // Fast path using a cached PreparedCursor and optional reusable workspace buffers.
 BlurBitmap rasterizeMotionBlur(const PreparedCursor& cursor, int canvasWidth, int canvasHeight,
