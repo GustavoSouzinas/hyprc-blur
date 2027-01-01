@@ -931,6 +931,8 @@ bool drawCursorBlurOverlay(Pointer::CPointerManager* pointer, Render::CRenderCon
         reportStageOnce("blur-submitted", "afterimage motion blur submitted.",
                         CHyprColor{0.1, 0.75, 0.35, 1.0});
     }
+    if (replacementFrameTime)
+        submitReplacementCursor(pointer, ctx, monitor, sourceTexture, *replacementFrameTime);
     return true;
 }
 
