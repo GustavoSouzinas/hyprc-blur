@@ -3,7 +3,9 @@
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
+#include <cmath>
 #include <iostream>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -177,7 +179,46 @@ static void testAfterimageHeadOpacityAndOrientation() {
     assert(bmpLong.bgra[headBot + 0] > bmpLong.bgra[headBot + 2]); // blue
 }
 
+static void testGaussianClampedEdges() {
+    constexpr double sigma = 1.25;
+    constexpr int radius = 4;
+    double kernel[2 * radius + 1]{};
+    double sum = 0.0;
+    for (int k = -radius; k <= radius; ++k) {
+        kernel[k + radius] = std::exp(-(k * k) / (2.0 * sigma * sigma));
+        sum += kernel[k + radius];
+    }
+    for (double& value : kernel)
+        value /= sum;
+
+    for (const auto [width, height] : {std::pair{5, 3}, std::pair{1, 4}, std::pair{3, 1}}) {
+        std::vector<std::uint8_t> source(static_cast<std::size_t>(width * height * 4));
+        for (int i = 0; i < width * height; ++i) {
+            const auto alpha = static_cast<std::uint8_t>((i * 53 + 41) % 256);
+            for (int c = 0; c < 4; ++c)
+                source[static_cast<std::size_t>(i * 4 + c)] = alpha;
+        }
+        const auto cursor = hcb::prepareCursor(source.data(), width, height, width, height);
+        const auto image = hcb::rasterizeMotionBlur(cursor, width, height, {{0, 0, 1}}, 0.5, sigma);
+        for (int y = 0; y < height; ++y) {
+            for (int x = 0; x < width; ++x) {
+                double expected = 0.0;
+                for (int ky = -radius; ky <= radius; ++ky) {
+                    for (int kx = -radius; kx <= radius; ++kx) {
+                        const int sx = std::clamp(x + kx, 0, width - 1);
+                        const int sy = std::clamp(y + ky, 0, height - 1);
+                        expected += source[static_cast<std::size_t>((sy * width + sx) * 4 + 3)] *
+                            kernel[kx + radius] * kernel[ky + radius] * 0.5;
+                    }
+                }
+                assert(std::abs(static_cast<double>(alphaAt(image, x, y)) - expected) <= 1.0);
+            }
+        }
+    }
+}
+
 int main() {
+    testGaussianClampedEdges();
     testStationaryCursorGetsSpatialBlur();
     testLinearMotionProducesOneContinuousExposure();
     testOutputRemainsPremultipliedForHyprlandBlend();
