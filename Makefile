@@ -3,6 +3,7 @@ BUILD_DIR := build
 PLUGIN := $(BUILD_DIR)/hyprc-blur.so
 TEST_BIN := $(BUILD_DIR)/motion_history_test
 RASTER_TEST_BIN := $(BUILD_DIR)/blur_rasterizer_test
+PATH_TEST_BIN := $(BUILD_DIR)/exposure_path_test
 
 # Hyprland 0.57.2 and its current headers use C++23 library facilities
 # (std::expected, std::print/println and string_view::contains).
@@ -22,9 +23,9 @@ plugin: $(PLUGIN)
 $(BUILD_DIR):
 	mkdir -p $@
 
-$(PLUGIN): src/plugin.cpp src/motion_history.cpp src/motion_history.hpp src/blur_rasterizer.cpp src/blur_rasterizer.hpp | $(BUILD_DIR)
+$(PLUGIN): src/plugin.cpp src/motion_history.cpp src/motion_history.hpp src/blur_rasterizer.cpp src/blur_rasterizer.hpp src/exposure_path.cpp src/exposure_path.hpp | $(BUILD_DIR)
 	@test -n "$(HYPR_CFLAGS)" || (echo "ERROR: pkg-config could not find the 'hyprland' development package."; echo "Install the headers matching the running Hyprland build, then retry."; exit 1)
-	$(CXX) $(PLUGIN_CXXFLAGS) $(HYPR_CFLAGS) -shared src/plugin.cpp src/motion_history.cpp src/blur_rasterizer.cpp -o $@ $(HYPR_LIBS)
+	$(CXX) $(PLUGIN_CXXFLAGS) $(HYPR_CFLAGS) -shared src/plugin.cpp src/motion_history.cpp src/blur_rasterizer.cpp src/exposure_path.cpp -o $@ $(HYPR_LIBS)
 
 $(TEST_BIN): tests/motion_history_test.cpp src/motion_history.cpp src/motion_history.hpp | $(BUILD_DIR)
 	$(CXX) $(TEST_CXXFLAGS) tests/motion_history_test.cpp src/motion_history.cpp -o $@
@@ -32,9 +33,13 @@ $(TEST_BIN): tests/motion_history_test.cpp src/motion_history.cpp src/motion_his
 $(RASTER_TEST_BIN): tests/blur_rasterizer_test.cpp src/blur_rasterizer.cpp src/blur_rasterizer.hpp | $(BUILD_DIR)
 	$(CXX) $(TEST_CXXFLAGS) tests/blur_rasterizer_test.cpp src/blur_rasterizer.cpp -o $@
 
-test: $(TEST_BIN) $(RASTER_TEST_BIN)
+$(PATH_TEST_BIN): tests/exposure_path_test.cpp src/exposure_path.cpp src/exposure_path.hpp src/motion_history.hpp src/blur_rasterizer.hpp | $(BUILD_DIR)
+	$(CXX) $(TEST_CXXFLAGS) tests/exposure_path_test.cpp src/exposure_path.cpp -o $@
+
+test: $(TEST_BIN) $(RASTER_TEST_BIN) $(PATH_TEST_BIN)
 	./$(TEST_BIN)
 	./$(RASTER_TEST_BIN)
+	./$(PATH_TEST_BIN)
 
 inspect:
 	./scripts/inspect.sh
