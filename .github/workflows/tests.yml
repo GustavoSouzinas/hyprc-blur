@@ -1,0 +1,32 @@
+name: Standalone tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [release, sanitizers]
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Check shell syntax
+        run: |
+          bash -n scripts/inspect.sh
+          bash -n scripts/validate-local.sh
+      - name: Run tests
+        env:
+          MODE: ${{ matrix.mode }}
+        run: |
+          flags="-std=c++20 -O2 -Wall -Wextra -Wpedantic"
+          if [ "$MODE" = sanitizers ]; then
+            flags="-std=c++20 -O1 -g -Wall -Wextra -Wpedantic -fsanitize=address,undefined -fno-omit-frame-pointer"
+          fi
+          make test TEST_CXXFLAGS="$flags"
