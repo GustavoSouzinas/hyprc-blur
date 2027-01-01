@@ -903,7 +903,7 @@ bool drawCursorBlurOverlay(Pointer::CPointerManager* pointer, Render::CRenderCon
     data.a = 1.F;
 
     g_pHyprRenderer->addPassElement(ctx, makeUnique<CTexPassElement>(std::move(data)));
-    if (!g_blurSubmittedNotified) {
+    if (g_debug && !g_blurSubmittedNotified) {
         g_blurSubmittedNotified = true;
         reportStageOnce("blur-submitted", "afterimage motion blur submitted.",
                         CHyprColor{0.1, 0.75, 0.35, 1.0});
@@ -918,7 +918,7 @@ void hkOnMouseMoved(CInputManager* self, IPointer::SMotionEvent event) {
     if (!g_pluginActive || !g_enabled || !self)
         return;
 
-    if (!g_inputHookNotified) {
+    if (g_debug && !g_inputHookNotified) {
         g_inputHookNotified = true;
         reportStageOnce("input-hook", "input motion hook reached.");
     }
@@ -927,7 +927,7 @@ void hkOnMouseMoved(CInputManager* self, IPointer::SMotionEvent event) {
     const Vector2D pos = self->getMouseCoordsInternal();
     g_history.push(toHcb(pos), now);
 
-    if (!g_motionCapturedNotified && g_history.size() >= 2) {
+    if (g_debug && !g_motionCapturedNotified && g_history.size() >= 2) {
         g_motionCapturedNotified = true;
         reportStageOnce("motion-captured", "pointer motion history captured.");
     }
@@ -955,7 +955,7 @@ void hkRenderSoftwareCursorsFor(Pointer::CPointerManager* self, Render::CRenderC
     if (canDraw && g_hideCursorOnMotion) {
         const auto motion = g_history.state(hcb::Clock::now());
         if (motion.speed >= g_hideSpeed && motion.intensity > 0.001) {
-            if (!g_renderHookNotified) {
+            if (g_debug && !g_renderHookNotified) {
                 g_renderHookNotified = true;
                 reportStageOnce("render-hook", "software-cursor render hook reached (hide-on-motion mode).");
             }
@@ -967,7 +967,7 @@ void hkRenderSoftwareCursorsFor(Pointer::CPointerManager* self, Render::CRenderC
     original(self, ctx, monitor, now, damage, std::move(overridePos), screencopy, forceRender);
 
     if (canDraw) {
-        if (!g_renderHookNotified) {
+        if (g_debug && !g_renderHookNotified) {
             g_renderHookNotified = true;
             reportStageOnce("render-hook", "software-cursor render hook reached (overlay mode).");
         }
