@@ -413,13 +413,17 @@ void syncConfigFromHyprland() {
         next.oldSampleFade = static_cast<double>(g_cfg.trailFade->value());
     if (g_cfg.hideCursorOnMotion)
         g_hideCursorOnMotion = g_cfg.hideCursorOnMotion->value();
-    if (g_cfg.hideSpeed)
-        g_hideSpeed = std::max(0.0, static_cast<double>(g_cfg.hideSpeed->value()));
+    if (g_cfg.hideSpeed) {
+        const double speed = static_cast<double>(g_cfg.hideSpeed->value());
+        g_hideSpeed = std::isfinite(speed) ? std::clamp(speed, 0.0, 20000.0) : 830.0;
+    }
     if (g_cfg.debug)
         g_debug = g_cfg.debug->value();
 
-    next.historyRetention = std::max(next.exposure, next.fadeTime) + 40ms;
+    // Sanitize raw durations before adding the retention margin.
+    next.historyRetention = 3000ms;
     g_config = hcb::sanitizeBlurConfig(next);
+    g_config.historyRetention = std::max(g_config.exposure, g_config.fadeTime) + 40ms;
     g_history.setConfig(g_config);
 
     if (wasEnabled && !g_enabled) {

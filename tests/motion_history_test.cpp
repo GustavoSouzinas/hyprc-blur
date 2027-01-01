@@ -171,7 +171,46 @@ static void testNonMonotonicTimestampsAndCap() {
     assert(history.size() <= 512);
 }
 
+static void testInvalidNumbers() {
+    const auto nan = std::numeric_limits<double>::quiet_NaN();
+    const auto inf = std::numeric_limits<double>::infinity();
+    for (double hcb::BlurConfig::* field : {&hcb::BlurConfig::minSpeed, &hcb::BlurConfig::fullSpeed,
+             &hcb::BlurConfig::maxLength, &hcb::BlurConfig::opacity, &hcb::BlurConfig::oldSampleFade,
+             &hcb::BlurConfig::stationaryEpsilon, &hcb::BlurConfig::gaussianSigma}) {
+        for (double value : {nan, inf, -inf}) {
+            hcb::BlurConfig config;
+            config.*field = value;
+            bool threw = false;
+            try {
+                hcb::MotionHistory history(config);
+            } catch (const std::invalid_argument&) {
+                threw = true;
+            }
+            assert(threw);
+            hcb::MotionHistory clean(hcb::sanitizeBlurConfig(config));
+            assert(std::isfinite(clean.config().*field));
+        }
+    }
+    hcb::BlurConfig extreme;
+    extreme.exposure = std::chrono::milliseconds::max();
+    extreme.fadeTime = std::chrono::milliseconds::min();
+    extreme.historyRetention = std::chrono::milliseconds::max();
+    const auto clean = hcb::sanitizeBlurConfig(extreme);
+    assert(clean.exposure == 1000ms && clean.fadeTime == clean.exposure);
+    assert(clean.historyRetention <= 3000ms);
+
+    hcb::MotionHistory history;
+    const auto t0 = hcb::TimePoint{} + 1s;
+    history.push({0, 0}, t0);
+    history.push({nan, 1}, t0 + 1ms);
+    history.push({1, inf}, t0 + 2ms);
+    assert(history.size() == 1);
+    history.push({10, 0}, t0 + 3ms);
+    assert(history.size() == 2 && std::isfinite(history.state(t0 + 3ms).speed));
+}
+
 int main() {
+    testInvalidNumbers();
     testEmptyHistory();
     testFadeGreaterThanExposure();
     testFadeLessThanExposure();
