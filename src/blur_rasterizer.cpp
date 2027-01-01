@@ -90,48 +90,30 @@ void gaussianBlur(std::vector<PixelF>& pixels, std::vector<PixelF>& temp,
         return;
 
     const int radius = static_cast<int>(kernel.size() / 2);
-    temp.resize(pixels.size());
-
-    // Scatter-free sparse horizontal pass: skip rows with zero alpha.
     temp.assign(pixels.size(), PixelF{});
-    for (int y = 0; y < height; ++y) {
-        const std::size_t rowOffset = static_cast<std::size_t>(y * width);
-        bool rowHasAlpha = false;
-        for (int x = 0; x < width; ++x) {
-            if (pixels[rowOffset + static_cast<std::size_t>(x)].a > 0.F) {
-                rowHasAlpha = true;
-                break;
-            }
-        }
-        if (!rowHasAlpha)
-            continue;
 
+    // Gather from clamped source coordinates. Clamping scatter destinations
+    // changes the weights near edges for kernels wider than three pixels.
+    for (int y = 0; y < height; ++y) {
+        const std::size_t row = static_cast<std::size_t>(y) * width;
         for (int x = 0; x < width; ++x) {
-            const auto& center = pixels[rowOffset + static_cast<std::size_t>(x)];
-            if (center.a <= 0.F)
-                continue;
-            // Scatter each non-zero pixel into its horizontal neighborhood (exact same result).
+            auto& dst = temp[row + static_cast<std::size_t>(x)];
             for (int k = -radius; k <= radius; ++k) {
-                const int dx = std::clamp(x + k, 0, width - 1);
-                addPixel(temp[rowOffset + static_cast<std::size_t>(dx)], center,
-                         kernel[static_cast<std::size_t>(k + radius)]);
+                const auto& src = pixels[row + static_cast<std::size_t>(std::clamp(x + k, 0, width - 1))];
+                if (src.a > 0.F)
+                    addPixel(dst, src, kernel[static_cast<std::size_t>(k + radius)]);
             }
         }
     }
 
-    // Sparse vertical pass: scatter only non-zero pixels from temp back into pixels.
     pixels.assign(temp.size(), PixelF{});
     for (int y = 0; y < height; ++y) {
-        const std::size_t rowOffset = static_cast<std::size_t>(y * width);
         for (int x = 0; x < width; ++x) {
-            const auto& center = temp[rowOffset + static_cast<std::size_t>(x)];
-            if (center.a <= 0.F)
-                continue;
-            const std::size_t ux = static_cast<std::size_t>(x);
+            auto& dst = pixels[static_cast<std::size_t>(y) * width + x];
             for (int k = -radius; k <= radius; ++k) {
-                const int dy = std::clamp(y + k, 0, height - 1);
-                addPixel(pixels[static_cast<std::size_t>(dy * width) + ux], center,
-                         kernel[static_cast<std::size_t>(k + radius)]);
+                const auto& src = temp[static_cast<std::size_t>(std::clamp(y + k, 0, height - 1)) * width + x];
+                if (src.a > 0.F)
+                    addPixel(dst, src, kernel[static_cast<std::size_t>(k + radius)]);
             }
         }
     }
