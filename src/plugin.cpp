@@ -18,6 +18,8 @@
 #include <hyprland/src/managers/eventLoop/EventLoopManager.hpp>
 #include <hyprland/src/managers/eventLoop/EventLoopTimer.hpp>
 #include <hyprland/src/helpers/time/Time.hpp>
+#include <hyprland/src/desktop/view/WLSurface.hpp>
+#include <hyprland/src/protocols/core/Compositor.hpp>
 
 #include <drm_fourcc.h>
 #include <GLES3/gl32.h>
@@ -829,9 +831,30 @@ void armFadeTimer() {
     g_fadeTimer->updateTimeout(16ms);
 }
 
+// The native renderer also acknowledges cursor-surface frames. When replacing
+// its pass, submit an opaque head at the actual cursor position so the pointer
+// remains visible throughout the trail fade.
+void submitReplacementCursor(Pointer::CPointerManager* pointer, Render::CRenderContext& ctx,
+                             const PHLMONITOR& monitor, const SP<Render::ITexture>& texture,
+                             const Time::steady_tp& now) {
+    auto box = pointer->getCursorBoxGlobal().copy().translate(-monitor->m_position);
+    if (box.intersection(CBox{{}, monitor->m_size}).empty())
+        return;
+
+    CTexPassElement::SRenderData data;
+    data.tex = texture;
+    data.box = box.scale(monitor->m_scale).round();
+    g_pHyprRenderer->addPassElement(ctx, makeUnique<CTexPassElement>(std::move(data)));
+
+    const auto surface = pointer->currentCursorImage().surface.lock();
+    if (surface && surface->resource() && !ctx.m_blockSurfaceFeedback)
+        surface->resource()->frame(now);
+}
+
 // Draws the afterimage motion-blur trail pass. Returns true only when a valid
 // blur texture was actually submitted for this frame.
-bool drawCursorBlurOverlay(Pointer::CPointerManager* pointer, Render::CRenderContext& ctx, const PHLMONITOR& monitor) {
+bool drawCursorBlurOverlay(Pointer::CPointerManager* pointer, Render::CRenderContext& ctx, const PHLMONITOR& monitor,
+                           const Time::steady_tp* replacementFrameTime = nullptr) {
     if (!pointer || !monitor || !g_pHyprRenderer || !g_pHyprRenderer->shouldRenderCursor())
         return false;
 
@@ -897,6 +920,8 @@ bool drawCursorBlurOverlay(Pointer::CPointerManager* pointer, Render::CRenderCon
         reportStageOnce("blur-submitted", "afterimage motion blur submitted.",
                         CHyprColor{0.1, 0.75, 0.35, 1.0});
     }
+    if (replacementFrameTime)
+        submitReplacementCursor(pointer, ctx, monitor, sourceTexture, *replacementFrameTime);
     return true;
 }
 
@@ -930,11 +955,8 @@ void hkOnMouseMoved(CInputManager* self, IPointer::SMotionEvent event) {
     }
 }
 
-// Default (hide_cursor_on_motion = false): permanent overlay — original cursor
-// is ALWAYS drawn first, never suppressed.
-// Optional (hide_cursor_on_motion = true): when moving >= hide_speed, suppress
-// the original cursor for that frame ONLY if a valid afterimage pass succeeded;
-// any failure or slowdown falls back immediately to the original cursor.
+// In hide-on-motion mode the replacement includes a full-opacity cursor head
+// and sends surface feedback. Failed submissions use the native renderer.
 void hkRenderSoftwareCursorsFor(Pointer::CPointerManager* self, Render::CRenderContext& ctx, PHLMONITOR monitor,
                                 const Time::steady_tp& now, CRegion& damage, std::optional<Vector2D> overridePos,
                                 bool screencopy, bool forceRender) {
@@ -948,7 +970,7 @@ void hkRenderSoftwareCursorsFor(Pointer::CPointerManager* self, Render::CRenderC
                 g_renderHookNotified = true;
                 reportStageOnce("render-hook", "software-cursor render hook reached (hide-on-motion mode).");
             }
-            if (drawCursorBlurOverlay(self, ctx, monitor))
+            if (drawCursorBlurOverlay(self, ctx, monitor, &now))
                 return;
         }
     }
