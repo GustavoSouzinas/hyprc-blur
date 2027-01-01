@@ -57,6 +57,7 @@ constexpr const char* FULL_SPEED = "plugin:cursor_blur:full_speed";
 constexpr const char* TRAIL_FADE = "plugin:cursor_blur:trail_fade";
 constexpr const char* HIDE_CURSOR_ON_MOTION = "plugin:cursor_blur:hide_cursor_on_motion";
 constexpr const char* HIDE_SPEED = "plugin:cursor_blur:hide_speed";
+constexpr const char* DEBUG = "plugin:cursor_blur:debug";
 } // namespace ConfigKeys
 
 // Native Hyprland 0.55+/0.57.2 V2 plugin configuration objects.
@@ -74,6 +75,7 @@ struct V2ConfigValues {
     SP<Config::Values::CFloatValue> trailFade;
     SP<Config::Values::CBoolValue> hideCursorOnMotion;
     SP<Config::Values::CFloatValue> hideSpeed;
+    SP<Config::Values::CBoolValue> debug;
 };
 
 hcb::BlurConfig g_config{
@@ -93,6 +95,7 @@ hcb::BlurConfig g_config{
 bool g_enabled = true;
 bool g_hideCursorOnMotion = true;
 double g_hideSpeed = 830.0;
+bool g_debug = false;
 V2ConfigValues g_cfg;
 
 CFunctionHook* g_inputHook = nullptr;
@@ -268,7 +271,7 @@ hcb::Vec2 toHcb(const Vector2D& value) {
 
 void reportStageOnce(const std::string& key, const std::string& message,
                      const CHyprColor& color = CHyprColor{0.2, 0.65, 1.0, 1.0}) {
-    if (!g_pluginHandle || !g_reportedStages.insert(key).second)
+    if (!g_debug || !g_pluginHandle || !g_reportedStages.insert(key).second)
         return;
     HyprlandAPI::addNotification(g_pluginHandle, "[hyprc-blur] " + message, color, 6500);
 }
@@ -368,6 +371,9 @@ void registerConfig(HANDLE handle) {
     g_cfg.hideSpeed = makeShared<Config::Values::CFloatValue>(
         ConfigKeys::HIDE_SPEED, "pointer speed in logical px/s above which the original cursor is hidden",
         static_cast<float>(g_hideSpeed));
+    g_cfg.debug = makeShared<Config::Values::CBoolValue>(
+        ConfigKeys::DEBUG, "enable diagnostic Hyprland notifications",
+        g_debug);
 
     HyprlandAPI::addConfigValueV2(handle, g_cfg.enabled);
     HyprlandAPI::addConfigValueV2(handle, g_cfg.exposureMs);
@@ -380,6 +386,7 @@ void registerConfig(HANDLE handle) {
     HyprlandAPI::addConfigValueV2(handle, g_cfg.trailFade);
     HyprlandAPI::addConfigValueV2(handle, g_cfg.hideCursorOnMotion);
     HyprlandAPI::addConfigValueV2(handle, g_cfg.hideSpeed);
+    HyprlandAPI::addConfigValueV2(handle, g_cfg.debug);
 }
 
 void syncConfigFromHyprland() {
@@ -408,6 +415,8 @@ void syncConfigFromHyprland() {
         g_hideCursorOnMotion = g_cfg.hideCursorOnMotion->value();
     if (g_cfg.hideSpeed)
         g_hideSpeed = std::max(0.0, static_cast<double>(g_cfg.hideSpeed->value()));
+    if (g_cfg.debug)
+        g_debug = g_cfg.debug->value();
 
     next.historyRetention = std::max(next.exposure, next.fadeTime) + 40ms;
     g_config = hcb::sanitizeBlurConfig(next);
@@ -1043,9 +1052,11 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     const std::string compositorHash = __hyprland_api_get_hash();
     const std::string clientHash = __hyprland_api_get_client_hash();
     if (compositorHash != clientHash) {
-        HyprlandAPI::addNotification(handle,
-                                     "[hyprc-blur] Hyprland header mismatch; plugin refused to load.",
-                                     CHyprColor{1.0, 0.2, 0.2, 1.0}, 7000);
+        if (g_debug) {
+            HyprlandAPI::addNotification(handle,
+                                         "[hyprc-blur] Hyprland header mismatch; plugin refused to load.",
+                                         CHyprColor{1.0, 0.2, 0.2, 1.0}, 7000);
+        }
         throw std::runtime_error("hyprc-blur: Hyprland header hash mismatch");
     }
 
@@ -1086,15 +1097,19 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         g_pluginActive = true;
     } catch (const std::exception& e) {
         cleanup();
-        HyprlandAPI::addNotification(handle,
-                                     std::string("[hyprc-blur] Initialization failed: ") + e.what(),
-                                     CHyprColor{1.0, 0.2, 0.2, 1.0}, 9000);
+        if (g_debug) {
+            HyprlandAPI::addNotification(handle,
+                                         std::string("[hyprc-blur] Initialization failed: ") + e.what(),
+                                         CHyprColor{1.0, 0.2, 0.2, 1.0}, 9000);
+        }
         throw;
     }
 
-    HyprlandAPI::addNotification(handle,
-                                 "[hyprc-blur] v0.7.1 loaded (optimized exposure blur, V2 config plugin:cursor_blur:*).",
-                                 CHyprColor{0.1, 0.75, 0.35, 1.0}, 5000);
+    if (g_debug) {
+        HyprlandAPI::addNotification(handle,
+                                     "[hyprc-blur] v0.7.1 loaded (optimized exposure blur, V2 config plugin:cursor_blur:*).",
+                                     CHyprColor{0.1, 0.75, 0.35, 1.0}, 5000);
+    }
     return {PLUGIN_NAME, "Native hyprpm motion blur plugin for the cursor", "GustavoSouzinas", PLUGIN_VERSION};
 }
 
