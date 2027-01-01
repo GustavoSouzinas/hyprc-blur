@@ -101,7 +101,6 @@ V2ConfigValues g_cfg;
 CFunctionHook* g_inputHook = nullptr;
 CFunctionHook* g_renderHook = nullptr;
 CHyprSignalListener g_configReloadListener;
-CHyprSignalListener g_cursorChangedListener;
 CHyprSignalListener g_monitorRemovedListener;
 SP<CEventLoopTimer> g_fadeTimer;
 hcb::MotionHistory g_history{g_config};
@@ -161,6 +160,7 @@ struct OutputTextureCache {
 };
 
 SourceCache g_sourceCache;
+CHyprSignalListener g_cursorChangedListener;
 std::unordered_map<std::string, OutputTextureCache> g_outputTextures;
 
 using OnMouseMovedFn = void (*)(CInputManager*, IPointer::SMotionEvent);
@@ -989,7 +989,6 @@ void cleanup() {
     damageLastBlurBoxes();
     g_pluginActive = false;
     g_configReloadListener = {};
-    g_cursorChangedListener = {};
     g_monitorRemovedListener = {};
 
     if (g_fadeTimer) {
@@ -1009,6 +1008,7 @@ void cleanup() {
     g_renderHook = nullptr;
     g_inputHook = nullptr;
 
+    g_cursorChangedListener = {};
     g_sourceCache.clear();
     g_cfg = {};
     g_inputHookNotified = false;

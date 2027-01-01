@@ -12,6 +12,23 @@ std::uint8_t alphaAt(const hcb::BlurBitmap& image, int x, int y) {
     return image.bgra[static_cast<std::size_t>((y * image.width + x) * 4 + 3)];
 }
 
+static void testPreparedCursorCache() {
+    const std::uint8_t pixel[] = {255, 0, 0, 255};
+    hcb::PreparedCursorCache cache;
+    const auto* firstPixels = cache.get(pixel, 1, 1, 2, 2).pixels.data();
+    cache.get(pixel, 1, 1, 3, 3);
+    cache.get(pixel, 1, 1, 4, 4);
+    cache.get(pixel, 1, 1, 5, 5);
+    assert(cache.size() == 4);
+    assert(cache.get(pixel, 1, 1, 2, 2).pixels.data() == firstPixels);
+    cache.get(pixel, 1, 1, 6, 6);
+    assert(cache.size() == 4);
+    assert(cache.get(pixel, 1, 1, 2, 2).pixels.data() == firstPixels);
+    cache.clear();
+    assert(cache.size() == 0);
+    assert(cache.get(pixel, 1, 1, 2, 2).valid());
+}
+
 void testStationaryCursorGetsSpatialBlur() {
     constexpr int size = 9;
     std::vector<std::uint8_t> source(size * size * 4, 0);
@@ -177,25 +194,7 @@ static void testAfterimageHeadOpacityAndOrientation() {
     assert(bmpLong.bgra[headBot + 0] > bmpLong.bgra[headBot + 2]); // blue
 }
 
-static void testPreparedCursorCache() {
-    const std::uint8_t pixel[] = {255, 0, 0, 255};
-    hcb::PreparedCursorCache cache;
-    const auto* firstPixels = cache.get(pixel, 1, 1, 2, 2).pixels.data();
-    cache.get(pixel, 1, 1, 3, 3);
-    cache.get(pixel, 1, 1, 4, 4);
-    cache.get(pixel, 1, 1, 5, 5);
-    assert(cache.size() == 4);
-    assert(cache.get(pixel, 1, 1, 2, 2).pixels.data() == firstPixels);
-    cache.get(pixel, 1, 1, 6, 6);
-    assert(cache.size() == 4);
-    assert(cache.get(pixel, 1, 1, 2, 2).pixels.data() == firstPixels);
-    cache.clear();
-    assert(cache.size() == 0);
-    assert(cache.get(pixel, 1, 1, 2, 2).valid());
-}
-
 int main() {
-    testPreparedCursorCache();
     testStationaryCursorGetsSpatialBlur();
     testLinearMotionProducesOneContinuousExposure();
     testOutputRemainsPremultipliedForHyprlandBlend();
@@ -213,5 +212,6 @@ int main() {
 
     testAfterimageHeadOpacityAndOrientation();
     std::cout << "blur_rasterizer: all tests passed\n";
+    testPreparedCursorCache();
     return 0;
 }
