@@ -1,5 +1,6 @@
 #include "motion_history.hpp"
 #include "blur_rasterizer.hpp"
+#include "exposure_path.hpp"
 
 #include <hyprland/src/plugins/PluginAPI.hpp>
 #include <hyprland/src/event/EventBus.hpp>
@@ -619,65 +620,21 @@ CursorPath buildCursorPath(Pointer::CPointerManager* pointer, const PHLMONITOR& 
     if (history.size() < 2)
         return result;
 
-    const double exposureSeconds = std::max(1e-4, std::chrono::duration<double>(g_config.exposure).count());
     const double scale = monitor->m_scale;
-    const Vector2D hotspot = pointer->hotspot();
-    const Vector2D monitorPosition = monitor->m_position;
-    const double maxTravel = std::max(1.0, g_config.maxLength * scale);
-    double remaining = maxTravel;
-    double includedWeight = 0.0;
-    std::vector<hcb::RasterPoint> reversePath;
-
-    // Classic continuous exposure integration (with anti-warp jump cut and
-    // upside-down readback fix so you can compare fairly with 0.7.0-afterimage).
-    const double maxJump = std::max(240.0, g_config.maxLength * 3.0) * scale;
-    for (std::size_t i = history.size() - 1; i > 0; --i) {
-        const auto& a = history[i - 1];
-        const auto& b = history[i];
-        const double duration = std::chrono::duration<double>(b.time - a.time).count();
-        if (duration <= 0.0)
-            continue;
-
-        const Vector2D from = (Vector2D{a.position.x, a.position.y} - hotspot - monitorPosition) * scale;
-        const Vector2D to = (Vector2D{b.position.x, b.position.y} - hotspot - monitorPosition) * scale;
-        const Vector2D delta = to - from;
-        const double segmentLength = std::hypot(delta.x, delta.y);
-        if (segmentLength <= 0.0001)
-            continue;
-        if (segmentLength > maxJump)
-            break;
-
-        const double fraction = segmentLength > remaining ? remaining / segmentLength : 1.0;
-        const Vector2D clippedFrom = to - delta * fraction;
-        const double keptLength = segmentLength * fraction;
-        const double keptDuration = duration * fraction;
-        const int steps = std::clamp(static_cast<int>(std::ceil(keptLength / 0.75)), 1, 192);
-
-        const double tEnd = std::chrono::duration<double>(endTime - b.time).count();
-        const double tStart = tEnd + keptDuration;
-
-        for (int step = 0; step < steps; ++step) {
-            const double t = (static_cast<double>(step) + 0.5) / steps;
-            const Vector2D pos = clippedFrom + (to - clippedFrom) * t;
-            const double sampleAgeSec = tStart + (tEnd - tStart) * t;
-            const double age01 = std::clamp(sampleAgeSec / exposureSeconds, 0.0, 1.0);
-            const double fade = std::pow(1.0 - age01, g_config.oldSampleFade);
-            const double weight = (keptDuration / steps) * fade;
-            if (weight <= 1e-7)
-                continue;
-            reversePath.push_back({pos.x, pos.y, weight});
-            includedWeight += weight;
-        }
-
-        remaining = std::max(0.0, remaining - keptLength);
-        if (fraction < 1.0 || remaining <= 0.001)
-            break;
-    }
-
-    if (reversePath.empty() || includedWeight <= 0.0)
+    const Vector2D offset = (pointer->hotspot() + monitor->m_position) * scale;
+    auto reversePath = hcb::sampleExposurePath(history, scale, g_config.maxLength,
+        std::chrono::duration<double>(g_config.exposure).count(), g_config.oldSampleFade);
+    if (reversePath.empty())
         return result;
 
-    std::reverse(reversePath.begin(), reversePath.end());
+    double includedWeight = 0;
+    for (auto& point : reversePath) {
+        point.x -= offset.x;
+        point.y -= offset.y;
+        includedWeight += point.weight;
+    }
+    if (includedWeight <= 0)
+        return result;
 
     double minX = std::numeric_limits<double>::max();
     double minY = std::numeric_limits<double>::max();
