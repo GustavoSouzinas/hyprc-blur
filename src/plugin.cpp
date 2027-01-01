@@ -926,8 +926,6 @@ bool drawCursorBlurOverlay(Pointer::CPointerManager* pointer, Render::CRenderCon
     data.a = 1.F;
 
     g_pHyprRenderer->addPassElement(ctx, makeUnique<CTexPassElement>(std::move(data)));
-    if (replacementFrameTime)
-        submitReplacementCursor(pointer, ctx, monitor, sourceTexture, *replacementFrameTime);
     if (!g_blurSubmittedNotified) {
         g_blurSubmittedNotified = true;
         reportStageOnce("blur-submitted", "afterimage motion blur submitted.",
