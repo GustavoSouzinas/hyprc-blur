@@ -102,12 +102,14 @@ V2ConfigValues g_cfg;
 CFunctionHook* g_inputHook = nullptr;
 CFunctionHook* g_renderHook = nullptr;
 CHyprSignalListener g_configReloadListener;
+CHyprSignalListener g_monitorAddedListener;
 CHyprSignalListener g_monitorRemovedListener;
 SP<CEventLoopTimer> g_fadeTimer;
 hcb::MotionHistory g_history{g_config};
 hcb::RasterWorkspace g_rasterWorkspace;
 
-bool g_softwareCursorLocked = false;
+// Each entry represents one lock acquired by this plugin.
+std::unordered_map<std::string, PHLMONITOR> g_cursorLocks;
 bool g_pluginActive = false;
 bool g_inputHookNotified = false;
 bool g_motionCapturedNotified = false;
@@ -337,6 +339,41 @@ void pruneDisconnectedMonitors() {
     }
 }
 
+void lockCursorForMonitor(const PHLMONITOR& monitor) {
+    if (!g_pluginActive || !g_enabled || !Pointer::mgr() || !monitor ||
+        !monitor->m_enabled || !monitor->m_output || monitor->isMirror() ||
+        g_cursorLocks.contains(monitor->m_name))
+        return;
+
+    Pointer::mgr()->lockSoftwareForMonitor(monitor);
+    g_cursorLocks.emplace(monitor->m_name, monitor);
+}
+
+void unlockCursorForMonitor(const std::string& name) {
+    const auto it = g_cursorLocks.find(name);
+    if (it == g_cursorLocks.end())
+        return;
+    if (Pointer::mgr() && State::monitorState())
+        Pointer::mgr()->unlockSoftwareForMonitor(it->second);
+    g_cursorLocks.erase(it);
+}
+
+void unlockAllCursorMonitors() {
+    while (!g_cursorLocks.empty())
+        unlockCursorForMonitor(g_cursorLocks.begin()->first);
+}
+
+void syncCursorLocks() {
+    if (!g_pluginActive || !g_enabled) {
+        unlockAllCursorMonitors();
+        return;
+    }
+    if (!State::monitorState())
+        return;
+    for (const auto& monitor : State::monitorState()->monitors())
+        lockCursorForMonitor(monitor);
+}
+
 void registerConfig(HANDLE handle) {
     g_cfg.enabled = makeShared<Config::Values::CBoolValue>(
         ConfigKeys::ENABLED, "enable cursor motion blur overlay", g_enabled);
@@ -424,6 +461,8 @@ void syncConfigFromHyprland() {
     g_config = hcb::sanitizeBlurConfig(next);
     g_config.historyRetention = std::max(g_config.exposure, g_config.fadeTime) + 40ms;
     g_history.setConfig(g_config);
+
+    syncCursorLocks();
 
     if (wasEnabled && !g_enabled) {
         damageLastBlurBoxes();
@@ -950,6 +989,7 @@ void cleanup() {
     damageLastBlurBoxes();
     g_pluginActive = false;
     g_configReloadListener = {};
+    g_monitorAddedListener = {};
     g_monitorRemovedListener = {};
 
     if (g_fadeTimer) {
@@ -990,10 +1030,7 @@ void cleanup() {
         g_readbackFBO = 0;
     }
 
-    if (g_softwareCursorLocked && Pointer::mgr()) {
-        Pointer::mgr()->unlockSoftwareAll();
-        g_softwareCursorLocked = false;
-    }
+    unlockAllCursorMonitors();
 }
 
 } // namespace
@@ -1026,13 +1063,15 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
             g_configReloadListener = Event::bus()->m_events.config.reloaded.listen([] {
                 syncConfigFromHyprland();
             });
-            g_monitorRemovedListener = Event::bus()->m_events.monitor.removed.listen([](PHLMONITOR) {
+            g_monitorAddedListener = Event::bus()->m_events.monitor.added.listen([](PHLMONITOR monitor) {
+                lockCursorForMonitor(monitor);
+            });
+            g_monitorRemovedListener = Event::bus()->m_events.monitor.removed.listen([](PHLMONITOR monitor) {
+                if (monitor)
+                    unlockCursorForMonitor(monitor->m_name);
                 pruneDisconnectedMonitors();
             });
         }
-
-        Pointer::mgr()->lockSoftwareAll();
-        g_softwareCursorLocked = true;
 
         g_history.clear();
         g_rasterWorkspace.clear();
@@ -1050,6 +1089,7 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         g_renderHook = createHook(handle, "renderSoftwareCursorsFor", "Pointer::CPointerManager::renderSoftwareCursorsFor(",
                                   reinterpret_cast<void*>(&hkRenderSoftwareCursorsFor));
         g_pluginActive = true;
+        syncCursorLocks();
     } catch (const std::exception& e) {
         cleanup();
         if (g_debug) {
