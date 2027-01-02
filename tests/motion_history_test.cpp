@@ -209,7 +209,30 @@ static void testInvalidNumbers() {
     assert(history.size() == 2 && std::isfinite(history.state(t0 + 3ms).speed));
 }
 
+static void testHighPollingRates() {
+    hcb::BlurConfig config;
+    config.minSpeed = 800;
+    config.fullSpeed = 1400;
+    config.exposure = 10ms;
+    config.fadeTime = 18ms;
+    const auto start = hcb::TimePoint{} + 1s;
+    for (const int rate : {1000, 4000, 8000}) {
+        hcb::MotionHistory history(config);
+        for (int i = 0; i <= rate / 100; ++i)
+            history.push({1200.0 * i / rate, 0}, start + std::chrono::nanoseconds{1000000000LL * i / rate});
+        const auto motion = history.state(start + 10ms);
+        assert(std::abs(motion.speed - 1200.0) < 0.01);
+        assert(std::abs(motion.intensity - 2.0 / 3.0) < 0.001);
+        assert(history.state(start + 28ms).intensity == 0.0);
+
+        for (int i = 1; i <= rate / 100; ++i)
+            history.push({12.0, 0}, start + 10ms + std::chrono::nanoseconds{1000000000LL * i / rate});
+        assert(history.state(start + 20ms).intensity == 0.0);
+    }
+}
+
 int main() {
+    testHighPollingRates();
     testInvalidNumbers();
     testEmptyHistory();
     testFadeGreaterThanExposure();

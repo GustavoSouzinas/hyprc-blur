@@ -39,3 +39,15 @@ OpenGL. Cursor textures must be readable as a 2D texture. Readback or upload
 failures leave the native cursor available. The standalone tests cover
 motion history and rasterization. Live checks are needed for cursor surfaces,
 screen capture and multiple outputs.
+
+## Mixed-scale cursor images
+
+On Hyprland 0.57.2, the public cursor accessors (`getCurrentCursorTexture()`,
+`cursorSizeLogical()`, and `hotspot()`) return only a representative cursor
+image, whereas the native software-cursor renderer may select a different image
+per output/scale.
+
+A complete fix requires a per-output cursor accessor or another supported
+compositor integration path. This note documents the limitation without
+changing rendering behavior. When evaluating a future fix, test with distinct
+cursor images at 1x and 2x scale.

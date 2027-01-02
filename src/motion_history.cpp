@@ -171,8 +171,8 @@ MotionState MotionHistory::state(TimePoint now) const {
     // raw polling interval. This eliminates single-pixel 1000 Hz jitter/flicker
     // while keeping flick response snappy.
     const MotionPoint& current = m_points.back();
-    constexpr auto VELOCITY_WINDOW = std::chrono::milliseconds{4};
-    const TimePoint windowStart = current.time - VELOCITY_WINDOW;
+    const auto VELOCITY_WINDOW = std::min(m_config.exposure, std::chrono::milliseconds{4});
+    const TimePoint windowStart = std::max(m_points.front().time, current.time - VELOCITY_WINDOW);
 
     auto anchor = m_points.rbegin();
     ++anchor;

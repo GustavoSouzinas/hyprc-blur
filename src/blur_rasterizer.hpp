@@ -6,6 +6,8 @@
 
 namespace hcb {
 
+inline constexpr int MAX_RASTER_DIMENSION = 2048;
+
 struct RasterPoint {
     double x = 0.0;
     double y = 0.0;

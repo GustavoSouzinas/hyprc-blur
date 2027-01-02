@@ -44,7 +44,7 @@ namespace {
 using namespace std::chrono_literals;
 
 constexpr const char* PLUGIN_NAME = "hyprc-blur";
-constexpr const char* PLUGIN_VERSION = "0.14.4-opt";
+constexpr const char* PLUGIN_VERSION = "0.14.5-prs-merged";
 
 // Config keys exposed under plugin:cursor_blur:* for Hyprland Lua config:
 //   hl.config({ plugin = { cursor_blur = { ... } } })
@@ -142,6 +142,7 @@ bool g_debug = false;
 V2ConfigValues g_cfg;
 
 CFunctionHook* g_inputHook = nullptr;
+CFunctionHook* g_absoluteInputHook = nullptr;
 CFunctionHook* g_renderHook = nullptr;
 CHyprSignalListener g_configReloadListener;
 CHyprSignalListener g_monitorAddedListener;
@@ -212,6 +213,7 @@ std::unordered_map<std::string, OutputTextureCache> g_outputTextures;
 std::unordered_map<std::string, OutputTextureCache> g_outputGlowTextures;
 
 using OnMouseMovedFn = void (*)(CInputManager*, IPointer::SMotionEvent);
+using OnMouseWarpFn = void (*)(CInputManager*, IPointer::SMotionAbsoluteEvent);
 using RenderSoftwareCursorsFn = void (*)(Pointer::CPointerManager*, Render::CRenderContext&, PHLMONITOR,
                                           const Time::steady_tp&, CRegion&, std::optional<Vector2D>, bool, bool);
 
@@ -699,6 +701,10 @@ std::vector<std::uint8_t> readTextureRGBA(const SP<Render::ITexture>& texture) {
     if (!texture || !texture->m_texID || texture->m_type == Render::TEXTURE_EXTERNAL || !glBackend)
         return {};
 
+    if (!std::isfinite(texture->m_size.x) || !std::isfinite(texture->m_size.y) ||
+        texture->m_size.x < 0.5 || texture->m_size.y < 0.5 ||
+        texture->m_size.x > 512 || texture->m_size.y > 512)
+        return {};
     const int width = static_cast<int>(std::lround(texture->m_size.x));
     const int height = static_cast<int>(std::lround(texture->m_size.y));
     if (width <= 0 || height <= 0 || width > 512 || height > 512)
@@ -760,6 +766,10 @@ const hcb::PreparedCursor* preparedCursorFor(const SP<Render::ITexture>& texture
     if (!texture || cursorWidth <= 0 || cursorHeight <= 0)
         return nullptr;
 
+    if (!std::isfinite(texture->m_size.x) || !std::isfinite(texture->m_size.y) ||
+        texture->m_size.x < 0.5 || texture->m_size.y < 0.5 ||
+        texture->m_size.x > 512 || texture->m_size.y > 512)
+        return nullptr;
     const int width = static_cast<int>(std::lround(texture->m_size.x));
     const int height = static_cast<int>(std::lround(texture->m_size.y));
     const std::uint32_t drmFormat = texture->m_drmFormat;
@@ -834,6 +844,18 @@ const hcb::PreparedCursor* preparedCursorFor(const SP<Render::ITexture>& texture
     }
 }
 
+std::optional<std::pair<int, int>> cursorPixelSize(Pointer::CPointerManager* pointer, const PHLMONITOR& monitor) {
+    if (!pointer || !monitor)
+        return std::nullopt;
+    const auto logical = pointer->cursorSizeLogical();
+    const double width = logical.x * monitor->m_scale;
+    const double height = logical.y * monitor->m_scale;
+    if (!std::isfinite(width) || !std::isfinite(height) || width < 0.5 || height < 0.5 ||
+        width > hcb::MAX_RASTER_DIMENSION || height > hcb::MAX_RASTER_DIMENSION)
+        return std::nullopt;
+    return std::pair{static_cast<int>(std::lround(width)), static_cast<int>(std::lround(height))};
+}
+
 CursorPath buildCursorPathWith(Pointer::CPointerManager* pointer, const PHLMONITOR& monitor,
                                int cursorWidth, int cursorHeight,
                                std::chrono::milliseconds windowMs, double maxLengthLogical,
@@ -882,7 +904,7 @@ CursorPath buildCursorPathWith(Pointer::CPointerManager* pointer, const PHLMONIT
     const int bottom = static_cast<int>(std::ceil(maxY)) + padding;
     const int width = right - left;
     const int height = bottom - top;
-    if (width <= 0 || height <= 0 || width > 2048 || height > 2048)
+    if (width <= 0 || height <= 0 || width > hcb::MAX_RASTER_DIMENSION || height > hcb::MAX_RASTER_DIMENSION)
         return result;
 
     result.bounds = CBox{static_cast<double>(left), static_cast<double>(top),
@@ -981,9 +1003,13 @@ void damageTrailOnMonitor(Pointer::CPointerManager* pointer, const PHLMONITOR& m
     if (previous != g_lastBlurBoxes.end())
         addClippedMonitorDamage(monitor, previous->second);
 
-    const Vector2D cursorSize = pointer->cursorSizeLogical();
-    const int width = static_cast<int>(std::lround(cursorSize.x * monitor->m_scale));
-    const int height = static_cast<int>(std::lround(cursorSize.y * monitor->m_scale));
+    const auto size = cursorPixelSize(pointer, monitor);
+    if (!size) {
+        g_lastBlurBoxes.erase(monitor->m_name);
+        return;
+    }
+    const int width = size->first;
+    const int height = size->second;
     CBox bounds;
     if (g_enabled && g_config.maxLength > 0.5) {
         const auto blurPath = buildCursorPathWith(pointer, monitor, width, height,
@@ -1117,10 +1143,26 @@ PreparedEffectPasses prepareMotionEffectPasses(Pointer::CPointerManager* pointer
         return out;
     }
 
-    const Vector2D cursorSize = pointer->cursorSizeLogical();
-    const int cursorWidth = static_cast<int>(std::lround(cursorSize.x * monitor->m_scale));
-    const int cursorHeight = static_cast<int>(std::lround(cursorSize.y * monitor->m_scale));
-    if (cursorWidth <= 0 || cursorHeight <= 0)
+    const auto size = cursorPixelSize(pointer, monitor);
+    if (!size)
+        return out;
+    const int cursorWidth = size->first;
+    const int cursorHeight = size->second;
+
+    CursorPath glowPath;
+    if (drawGlow) {
+        glowPath = buildCursorPathWith(pointer, monitor, cursorWidth, cursorHeight,
+                                       g_glowFadeTime, g_glowLength, 1.0, glowPaddingPx());
+    }
+    CursorPath blurPath;
+    if (drawBlur) {
+        blurPath = buildCursorPathWith(pointer, monitor, cursorWidth, cursorHeight,
+                                       g_config.exposure, g_config.maxLength,
+                                       g_config.oldSampleFade, blurPaddingPx());
+    }
+    const bool hasGlowPath = drawGlow && !glowPath.points.empty() && !glowPath.bounds.empty();
+    const bool hasBlurPath = drawBlur && !blurPath.points.empty() && !blurPath.bounds.empty();
+    if (!hasGlowPath && !hasBlurPath)
         return out;
 
     const auto* prepared = preparedCursorFor(sourceTexture, cursorWidth, cursorHeight, now);
@@ -1129,9 +1171,7 @@ PreparedEffectPasses prepareMotionEffectPasses(Pointer::CPointerManager* pointer
 
     out.sourceTex = sourceTexture;
 
-    if (drawGlow) {
-        const auto glowPath = buildCursorPathWith(pointer, monitor, cursorWidth, cursorHeight,
-                                                  g_glowFadeTime, g_glowLength, 1.0, glowPaddingPx());
+    if (hasGlowPath) {
         if (!glowPath.points.empty() && !glowPath.bounds.empty()) {
             hcb::GlowOptions frameGlow = g_glow;
             frameGlow.enabled = true;
@@ -1161,10 +1201,7 @@ PreparedEffectPasses prepareMotionEffectPasses(Pointer::CPointerManager* pointer
         }
     }
 
-    if (drawBlur) {
-        const auto blurPath = buildCursorPathWith(pointer, monitor, cursorWidth, cursorHeight,
-                                                  g_config.exposure, g_config.maxLength,
-                                                  g_config.oldSampleFade, blurPaddingPx());
+    if (hasBlurPath) {
         if (!blurPath.points.empty() && !blurPath.bounds.empty()) {
             hcb::GlowOptions noGlow;
             noGlow.enabled = false;
@@ -1193,11 +1230,8 @@ PreparedEffectPasses prepareMotionEffectPasses(Pointer::CPointerManager* pointer
     return out;
 }
 
-void hkOnMouseMoved(CInputManager* self, IPointer::SMotionEvent event) {
-    const auto original = reinterpret_cast<OnMouseMovedFn>(g_inputHook->m_original);
-    original(self, event);
-
-    if (!g_pluginActive || (!g_enabled && !g_glow.enabled) || !self)
+void handlePointerMotion() {
+    if (!g_pluginActive || (!g_enabled && !g_glow.enabled) || !Pointer::mgr())
         return;
 
     if (g_debug && !g_inputHookNotified) {
@@ -1206,7 +1240,9 @@ void hkOnMouseMoved(CInputManager* self, IPointer::SMotionEvent event) {
     }
 
     const auto now = hcb::Clock::now();
-    const Vector2D pos = self->getMouseCoordsInternal();
+    // Native software cursor placement uses the untransformed position.
+    // getMouseCoordsInternal() applies pointer transformers in Hyprland 0.57.2 (PR #24).
+    const Vector2D pos = Pointer::mgr()->untransformedPosition();
     g_history.push(toHcb(pos), now);
 
     if (g_debug && !g_motionCapturedNotified && g_history.size() >= 2) {
@@ -1224,6 +1260,18 @@ void hkOnMouseMoved(CInputManager* self, IPointer::SMotionEvent event) {
     } else if (!g_lastBlurBoxes.empty()) {
         damageLastBlurBoxes();
     }
+}
+
+void hkOnMouseMoved(CInputManager* self, IPointer::SMotionEvent event) {
+    const auto original = reinterpret_cast<OnMouseMovedFn>(g_inputHook->m_original);
+    original(self, event);
+    handlePointerMotion();
+}
+
+void hkOnMouseWarp(CInputManager* self, IPointer::SMotionAbsoluteEvent event) {
+    const auto original = reinterpret_cast<OnMouseWarpFn>(g_absoluteInputHook->m_original);
+    original(self, event);
+    handlePointerMotion();
 }
 
 void hkRenderSoftwareCursorsFor(Pointer::CPointerManager* self, Render::CRenderContext& ctx, PHLMONITOR monitor,
@@ -1315,9 +1363,12 @@ void cleanup() {
 
     if (g_renderHook)
         g_renderHook->unhook();
+    if (g_absoluteInputHook)
+        g_absoluteInputHook->unhook();
     if (g_inputHook)
         g_inputHook->unhook();
     g_renderHook = nullptr;
+    g_absoluteInputHook = nullptr;
     g_inputHook = nullptr;
 
     g_cursorChangedListener = {};
@@ -1401,6 +1452,8 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 
         g_inputHook = createHook(handle, "onMouseMoved", "CInputManager::onMouseMoved(",
                                  reinterpret_cast<void*>(&hkOnMouseMoved));
+        g_absoluteInputHook = createHook(handle, "onMouseWarp", "CInputManager::onMouseWarp(",
+                                         reinterpret_cast<void*>(&hkOnMouseWarp));
         g_renderHook = createHook(handle, "renderSoftwareCursorsFor", "Pointer::CPointerManager::renderSoftwareCursorsFor(",
                                   reinterpret_cast<void*>(&hkRenderSoftwareCursorsFor));
         g_pluginActive = true;
