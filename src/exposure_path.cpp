@@ -12,6 +12,32 @@ struct Segment {
     double duration;
     double age;
 };
+
+struct Bin {
+    double weight = 0;
+    Vec2 weightedPosition;
+};
+
+// Integrate the shutter curve over a time interval measured from the newest
+// event. This retains the weight of slow and stationary portions of the path.
+double exposureWeight(double age0, double age1, double exposure, double exponent) {
+    const double a = 1.0 - std::clamp(age0 / exposure, 0.0, 1.0);
+    const double b = 1.0 - std::clamp(age1 / exposure, 0.0, 1.0);
+    return exposure / (exponent + 1.0) *
+           (std::pow(a, exponent + 1.0) - std::pow(b, exponent + 1.0));
+}
+
+void addContribution(Bin& bin, const Segment& segment, double from, double to,
+                     double exposure, double exponent) {
+    const double weight = exposureWeight(segment.age + segment.duration * from,
+                                         segment.age + segment.duration * to, exposure, exponent);
+    if (weight <= 0)
+        return;
+    const double midpoint = (from + to) * 0.5;
+    bin.weight += weight;
+    bin.weightedPosition.x += weight * (segment.head.x + (segment.tail.x - segment.head.x) * midpoint);
+    bin.weightedPosition.y += weight * (segment.head.y + (segment.tail.y - segment.head.y) * midpoint);
+}
 }
 
 std::vector<RasterPoint> sampleExposurePath(const std::vector<MotionPoint>& history,
@@ -34,11 +60,11 @@ std::vector<RasterPoint> sampleExposurePath(const std::vector<MotionPoint>& hist
         const double duration = std::chrono::duration<double>(b.time - a.time).count();
         const Vec2 delta{(a.position.x - b.position.x) * scale, (a.position.y - b.position.y) * scale};
         const double length = std::hypot(delta.x, delta.y);
-        if (!std::isfinite(length) || !std::isfinite(duration) || duration <= 0 || length <= 0.0001)
+        if (!std::isfinite(length) || !std::isfinite(duration) || duration <= 0)
             continue;
         if (length > maxJump)
             break;
-        const double fraction = std::min(1.0, remaining / length);
+        const double fraction = length > 0 ? std::min(1.0, remaining / length) : 1.0;
         const double kept = length * fraction;
         const Vec2 head{b.position.x * scale, b.position.y * scale};
         const Vec2 tail{head.x + delta.x * fraction, head.y + delta.y * fraction};
@@ -55,27 +81,32 @@ std::vector<RasterPoint> sampleExposurePath(const std::vector<MotionPoint>& hist
     const auto count = static_cast<std::size_t>(std::clamp(std::ceil(totalLength / 0.75), 1.0,
                                                          static_cast<double>(MAX_EXPOSURE_SAMPLES)));
     const double spacing = totalLength / static_cast<double>(count);
-    result.reserve(count);
-    std::size_t segmentIndex = 0;
-    double segmentStart = 0;
-    for (std::size_t i = 0; i < count; ++i) {
-        const double distance = (static_cast<double>(i) + 0.5) * spacing;
-        while (segmentIndex + 1 < segments.size() &&
-               distance > segmentStart + segments[segmentIndex].length) {
-            segmentStart += segments[segmentIndex].length;
-            ++segmentIndex;
-        }
-        const auto& segment = segments[segmentIndex];
-        const double fraction = std::clamp((distance - segmentStart) / segment.length, 0.0, 1.0);
-        const double age = segment.age + segment.duration * fraction;
-        const double fade = std::pow(1.0 - std::clamp(age / exposureSeconds, 0.0, 1.0), fadeExponent);
-        const double weight = spacing * segment.duration / segment.length * fade;
-        if (weight <= 1e-7)
+    std::vector<Bin> bins(count);
+    double start = 0;
+    for (const auto& segment : segments) {
+        if (segment.length <= 1e-12) {
+            const auto index = std::min(count - 1, static_cast<std::size_t>(start / spacing));
+            addContribution(bins[index], segment, 0, 1, exposureSeconds, fadeExponent);
             continue;
-        result.push_back({segment.head.x + (segment.tail.x - segment.head.x) * fraction,
-                          segment.head.y + (segment.tail.y - segment.head.y) * fraction, weight});
+        }
+        const double finish = start + segment.length;
+        const auto first = std::min(count - 1, static_cast<std::size_t>(start / spacing));
+        const auto last = std::min(count - 1, static_cast<std::size_t>(finish / spacing));
+        for (std::size_t i = first; i <= last; ++i) {
+            const double lo = std::clamp((i * spacing - start) / segment.length, 0.0, 1.0);
+            const double hi = std::clamp(((i + 1) * spacing - start) / segment.length, 0.0, 1.0);
+            if (hi > lo)
+                addContribution(bins[i], segment, lo, hi, exposureSeconds, fadeExponent);
+        }
+        start = finish;
     }
-    std::reverse(result.begin(), result.end());
+
+    result.reserve(count);
+    // Bins are measured from the head. Return the oldest first.
+    for (auto it = bins.rbegin(); it != bins.rend(); ++it) {
+        if (it->weight > 0)
+            result.push_back({it->weightedPosition.x / it->weight, it->weightedPosition.y / it->weight, it->weight});
+    }
     return result;
 }
 
