@@ -1,4 +1,4 @@
-# hyprc-blur
+# hyprc-blur - cursor but blurry (and cooler)
 
 <p align="center">
   <img src="assets/demo.gif" width="800" alt="hyprc-blur in action">
@@ -14,6 +14,8 @@ A motion blur plugin for [Hyprland](https://github.com/hyprwm/Hyprland) that giv
 
 The blur trail uses temporal motion integration and optional Gaussian blur. Length, fade, opacity and speed response are configurable.
 The glow trail uses a vector trail that take shape of your cursor, with glow, color brun etc.
+
+**I vibecoded this slop for myself, but maybe you'll find it useful too.**
 
 ## Installation
 
