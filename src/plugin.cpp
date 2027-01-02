@@ -938,7 +938,11 @@ void hkOnMouseMoved(CInputManager* self, IPointer::SMotionEvent event) {
     }
 
     const auto now = hcb::Clock::now();
-    const Vector2D pos = self->getMouseCoordsInternal();
+    // Native software cursor placement uses the untransformed position.
+    // getMouseCoordsInternal() applies pointer transformers in Hyprland 0.57.2.
+    if (!Pointer::mgr())
+        return;
+    const Vector2D pos = Pointer::mgr()->untransformedPosition();
     g_history.push(toHcb(pos), now);
 
     if (g_debug && !g_motionCapturedNotified && g_history.size() >= 2) {

@@ -12,3 +12,5 @@ The standalone tests do not exercise compositor callbacks or OpenGL.
    cursor-inclusive and a cursor-excluding screen capture, and confirm the
    capture contains the cursor only when requested.
 4. Repeat with two outputs and a cursor crossing their boundary.
+5. With a pointer transformer installed, compare the trail and visible cursor.
+   The trail should follow the native cursor's untransformed position.
