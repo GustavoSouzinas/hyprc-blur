@@ -1,6 +1,8 @@
 #include "../src/blur_rasterizer.hpp"
 
 #include <algorithm>
+#include <array>
+#include <stdexcept>
 #include <cassert>
 #include <cstdint>
 #include <cmath>
@@ -234,7 +236,22 @@ static void testGaussianClampedEdges() {
     }
 }
 
+static void testOversizedCursorRejected() {
+    const std::uint8_t pixel[] = {255, 255, 255, 255};
+    for (const auto dimensions : {std::array{1, 1, 2049, 1}, std::array{1, 1, 1, 2049},
+                                  std::array{2049, 1, 1, 1}, std::array{1, 2049, 1, 1}}) {
+        bool rejected = false;
+        try {
+            hcb::prepareCursor(pixel, dimensions[0], dimensions[1], dimensions[2], dimensions[3]);
+        } catch (const std::invalid_argument&) {
+            rejected = true;
+        }
+        assert(rejected);
+    }
+}
+
 int main() {
+    testOversizedCursorRejected();
     testGaussianClampedEdges();
     testStationaryCursorGetsSpatialBlur();
     testLinearMotionProducesOneContinuousExposure();

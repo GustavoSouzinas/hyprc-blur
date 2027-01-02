@@ -154,6 +154,10 @@ PreparedCursor prepareCursor(const std::uint8_t* sourceRGBA, int sourceWidth, in
     if (!sourceRGBA || sourceWidth <= 0 || sourceHeight <= 0 || cursorWidth <= 0 || cursorHeight <= 0)
         throw std::invalid_argument("invalid cursor dimensions or source buffer");
 
+    if (sourceWidth > MAX_RASTER_DIMENSION || sourceHeight > MAX_RASTER_DIMENSION ||
+        cursorWidth > MAX_RASTER_DIMENSION || cursorHeight > MAX_RASTER_DIMENSION)
+        throw std::invalid_argument("cursor dimensions exceed the raster limit");
+
     const auto& lut = srgbToLinearLUT();
     std::vector<PixelF> source(static_cast<std::size_t>(sourceWidth) * static_cast<std::size_t>(sourceHeight));
 
@@ -248,7 +252,7 @@ BlurBitmap rasterizeMotionBlur(const PreparedCursor& cursor, int canvasWidth, in
                                RasterWorkspace* workspace) {
     if (!cursor.valid() || canvasWidth <= 0 || canvasHeight <= 0 || path.empty())
         throw std::invalid_argument("invalid motion-blur raster dimensions or input");
-    if (canvasWidth > 2048 || canvasHeight > 2048)
+    if (canvasWidth > MAX_RASTER_DIMENSION || canvasHeight > MAX_RASTER_DIMENSION)
         throw std::invalid_argument("motion-blur canvas exceeds the safety limit");
 
     opacity = std::clamp(opacity, 0.0, 16.0);
@@ -375,7 +379,7 @@ BlurBitmap rasterizeAfterimage(const PreparedCursor& cursor, int canvasWidth, in
                                RasterWorkspace* workspace) {
     if (!cursor.valid() || canvasWidth <= 0 || canvasHeight <= 0 || path.empty())
         throw std::invalid_argument("invalid afterimage raster dimensions or input");
-    if (canvasWidth > 2048 || canvasHeight > 2048)
+    if (canvasWidth > MAX_RASTER_DIMENSION || canvasHeight > MAX_RASTER_DIMENSION)
         throw std::invalid_argument("afterimage canvas exceeds the safety limit");
 
     opacity = std::clamp(opacity, 0.0, 2.0);

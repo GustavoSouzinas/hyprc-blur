@@ -506,6 +506,10 @@ std::vector<std::uint8_t> readTextureRGBA(const SP<Render::ITexture>& texture) {
     if (!texture || !texture->m_texID || texture->m_type == Render::TEXTURE_EXTERNAL || !glBackend)
         return {};
 
+    if (!std::isfinite(texture->m_size.x) || !std::isfinite(texture->m_size.y) ||
+        texture->m_size.x < 0.5 || texture->m_size.y < 0.5 ||
+        texture->m_size.x > 512 || texture->m_size.y > 512)
+        return {};
     const int width = static_cast<int>(std::lround(texture->m_size.x));
     const int height = static_cast<int>(std::lround(texture->m_size.y));
     if (width <= 0 || height <= 0 || width > 512 || height > 512)
@@ -571,6 +575,10 @@ const hcb::PreparedCursor* preparedCursorFor(const SP<Render::ITexture>& texture
     if (!texture || cursorWidth <= 0 || cursorHeight <= 0)
         return nullptr;
 
+    if (!std::isfinite(texture->m_size.x) || !std::isfinite(texture->m_size.y) ||
+        texture->m_size.x < 0.5 || texture->m_size.y < 0.5 ||
+        texture->m_size.x > 512 || texture->m_size.y > 512)
+        return nullptr;
     const int width = static_cast<int>(std::lround(texture->m_size.x));
     const int height = static_cast<int>(std::lround(texture->m_size.y));
     const std::uint32_t drmFormat = texture->m_drmFormat;
@@ -647,6 +655,18 @@ const hcb::PreparedCursor* preparedCursorFor(const SP<Render::ITexture>& texture
     }
 }
 
+std::optional<std::pair<int, int>> cursorPixelSize(Pointer::CPointerManager* pointer, const PHLMONITOR& monitor) {
+    if (!pointer || !monitor)
+        return std::nullopt;
+    const auto logical = pointer->cursorSizeLogical();
+    const double width = logical.x * monitor->m_scale;
+    const double height = logical.y * monitor->m_scale;
+    if (!std::isfinite(width) || !std::isfinite(height) || width < 0.5 || height < 0.5 ||
+        width > hcb::MAX_RASTER_DIMENSION || height > hcb::MAX_RASTER_DIMENSION)
+        return std::nullopt;
+    return std::pair{static_cast<int>(std::lround(width)), static_cast<int>(std::lround(height))};
+}
+
 CursorPath buildCursorPath(Pointer::CPointerManager* pointer, const PHLMONITOR& monitor,
                            int cursorWidth, int cursorHeight) {
     CursorPath result;
@@ -697,7 +717,7 @@ CursorPath buildCursorPath(Pointer::CPointerManager* pointer, const PHLMONITOR& 
     const int bottom = static_cast<int>(std::ceil(maxY)) + padding;
     const int width = right - left;
     const int height = bottom - top;
-    if (width <= 0 || height <= 0 || width > 2048 || height > 2048)
+    if (width <= 0 || height <= 0 || width > hcb::MAX_RASTER_DIMENSION || height > hcb::MAX_RASTER_DIMENSION)
         return result;
 
     result.bounds = CBox{static_cast<double>(left), static_cast<double>(top),
@@ -775,10 +795,12 @@ void damageTrailOnMonitor(Pointer::CPointerManager* pointer, const PHLMONITOR& m
     if (previous != g_lastBlurBoxes.end())
         addClippedMonitorDamage(monitor, previous->second);
 
-    const Vector2D cursorSize = pointer->cursorSizeLogical();
-    const int width = static_cast<int>(std::lround(cursorSize.x * monitor->m_scale));
-    const int height = static_cast<int>(std::lround(cursorSize.y * monitor->m_scale));
-    const auto path = buildCursorPath(pointer, monitor, width, height);
+    const auto size = cursorPixelSize(pointer, monitor);
+    if (!size) {
+        g_lastBlurBoxes.erase(monitor->m_name);
+        return;
+    }
+    const auto path = buildCursorPath(pointer, monitor, size->first, size->second);
     if (path.bounds.empty()) {
         g_lastBlurBoxes.erase(monitor->m_name);
         return;
@@ -870,18 +892,15 @@ bool drawCursorBlurOverlay(Pointer::CPointerManager* pointer, Render::CRenderCon
         return false;
     }
 
-    const Vector2D cursorSize = pointer->cursorSizeLogical();
-    const int cursorWidth = static_cast<int>(std::lround(cursorSize.x * monitor->m_scale));
-    const int cursorHeight = static_cast<int>(std::lround(cursorSize.y * monitor->m_scale));
-    if (cursorWidth <= 0 || cursorHeight <= 0)
+    const auto size = cursorPixelSize(pointer, monitor);
+    if (!size)
         return false;
-
-    const auto* prepared = preparedCursorFor(sourceTexture, cursorWidth, cursorHeight, now);
-    if (!prepared)
-        return false;
-
-    const auto path = buildCursorPath(pointer, monitor, cursorWidth, cursorHeight);
+    const auto path = buildCursorPath(pointer, monitor, size->first, size->second);
     if (path.points.empty() || path.bounds.empty())
+        return false;
+
+    const auto* prepared = preparedCursorFor(sourceTexture, size->first, size->second, now);
+    if (!prepared)
         return false;
 
     const int canvasWidth = static_cast<int>(std::lround(path.bounds.w));
