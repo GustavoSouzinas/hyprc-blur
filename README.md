@@ -63,7 +63,7 @@ Changes can be applied with `hyprctl reload`.
 | `glow_fade_time` | int (ms) | `140` | Glow trail fade-out duration after movement stops. |
 | `glow_min_speed` | float (px/s) | `300.0` | Minimum speed required to activate the glow. |
 | `glow_full_speed` | float (px/s) | `1400.0` | Speed at which the glow reaches maximum intensity. |
-| `damping` | float (ms) | `120.0` | Exponential smoothing window for cursor speed. |
+| `damping` | float (ms) | `120.0` | Exponential smoothing window for cursor trail reaction. |
 | `glow_resolution` | float | `1.0` | Glow rasterization scale (`1.0` ≈ 6.05 ms/frame, `0.5` ≈ 1.58 ms/frame). |
 | `debug` | bool | `false` | Enables diagnostic notifications. |
 
@@ -76,12 +76,3 @@ make plugin
 ```
 
 Plugin builds require matching Hyprland 0.57.2 development headers, `pkg-config` and a C++23 compiler. The standalone tests use C++20 and do not require Hyprland. Run `scripts/validate-local.sh` in a Hyprland environment for a local build check. It does not load the plugin.
-
-
-## Name proposal
-
-`hyprland-cursor-trail` makes the scope explicit and describes the visible
-motion trail. `hyprcursor-blur` is a shorter alternative if blur is the
-preferred emphasis. The current repository, hyprpm package, binary and
-`plugin.cursor_blur` configuration names remain unchanged. A future rename
-would need a migration plan for existing installations and configuration.
