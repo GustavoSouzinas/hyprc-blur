@@ -167,20 +167,32 @@ MotionState MotionHistory::state(TimePoint now) const {
     if (m_points.size() < 2)
         return result;
 
-    // Use the most recent non-zero interval to estimate pointer velocity.
+    // Estimate velocity over a short 4 ms rolling window instead of a single
+    // raw polling interval. This eliminates single-pixel 1000 Hz jitter/flicker
+    // while keeping flick response snappy.
     const MotionPoint& current = m_points.back();
-    auto previous = m_points.rbegin();
-    ++previous;
-    while (previous != m_points.rend() && current.time - previous->time <= Clock::duration::zero())
-        ++previous;
-    if (previous == m_points.rend())
+    constexpr auto VELOCITY_WINDOW = std::chrono::milliseconds{4};
+    const TimePoint windowStart = current.time - VELOCITY_WINDOW;
+
+    auto anchor = m_points.rbegin();
+    ++anchor;
+    while (anchor != m_points.rend() && current.time - anchor->time <= Clock::duration::zero())
+        ++anchor;
+    if (anchor == m_points.rend())
         return result;
 
-    const double dt = std::chrono::duration<double>(current.time - previous->time).count();
+    auto oldest = anchor;
+    for (auto it = anchor; it != m_points.rend(); ++it) {
+        if (it->time < windowStart)
+            break;
+        oldest = it;
+    }
+
+    const double dt = std::chrono::duration<double>(current.time - oldest->time).count();
     if (dt <= 0.0)
         return result;
 
-    const Vec2 delta = subtract(current.position, previous->position);
+    const Vec2 delta = subtract(current.position, oldest->position);
     result.velocity = multiply(delta, 1.0 / dt);
     result.speed = length(result.velocity);
 

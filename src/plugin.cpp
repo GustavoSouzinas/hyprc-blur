@@ -44,7 +44,7 @@ namespace {
 using namespace std::chrono_literals;
 
 constexpr const char* PLUGIN_NAME = "hyprc-blur";
-constexpr const char* PLUGIN_VERSION = "0.7.1-exposure-fast";
+constexpr const char* PLUGIN_VERSION = "0.14.4-opt";
 
 // Config keys exposed under plugin:cursor_blur:* for Hyprland Lua config:
 //   hl.config({ plugin = { cursor_blur = { ... } } })
@@ -60,12 +60,22 @@ constexpr const char* FULL_SPEED = "plugin:cursor_blur:full_speed";
 constexpr const char* TRAIL_FADE = "plugin:cursor_blur:trail_fade";
 constexpr const char* HIDE_CURSOR_ON_MOTION = "plugin:cursor_blur:hide_cursor_on_motion";
 constexpr const char* HIDE_SPEED = "plugin:cursor_blur:hide_speed";
+constexpr const char* GLOW_ENABLED = "plugin:cursor_blur:glow_enabled";
+constexpr const char* GLOW_COLOR = "plugin:cursor_blur:glow_color";
+constexpr const char* GLOW_TAIL_COLOR = "plugin:cursor_blur:glow_tail_color";
+constexpr const char* GLOW_SIGMA = "plugin:cursor_blur:glow_sigma";
+constexpr const char* GLOW_OPACITY = "plugin:cursor_blur:glow_opacity";
+constexpr const char* GLOW_BURN = "plugin:cursor_blur:glow_burn";
+constexpr const char* GLOW_LENGTH = "plugin:cursor_blur:glow_length";
+constexpr const char* GLOW_FADE_TIME = "plugin:cursor_blur:glow_fade_time";
+constexpr const char* GLOW_MIN_SPEED = "plugin:cursor_blur:glow_min_speed";
+constexpr const char* GLOW_FULL_SPEED = "plugin:cursor_blur:glow_full_speed";
+constexpr const char* GLOW_RESOLUTION = "plugin:cursor_blur:glow_resolution";
+constexpr const char* SPEED_DAMPING = "plugin:cursor_blur:damping";
 constexpr const char* DEBUG = "plugin:cursor_blur:debug";
 } // namespace ConfigKeys
 
 // Native Hyprland 0.55+/0.57.2 V2 plugin configuration objects.
-// Note: the legacy Hyprlang addConfigValue() overload is deprecated and
-// returns false when Hyprland uses hyprland.lua (non-CONFIG_LEGACY).
 struct V2ConfigValues {
     SP<Config::Values::CBoolValue> enabled;
     SP<Config::Values::CIntValue> exposureMs;
@@ -78,6 +88,18 @@ struct V2ConfigValues {
     SP<Config::Values::CFloatValue> trailFade;
     SP<Config::Values::CBoolValue> hideCursorOnMotion;
     SP<Config::Values::CFloatValue> hideSpeed;
+    SP<Config::Values::CBoolValue> glowEnabled;
+    SP<Config::Values::CIntValue> glowColor;
+    SP<Config::Values::CIntValue> glowTailColor;
+    SP<Config::Values::CFloatValue> glowSigma;
+    SP<Config::Values::CFloatValue> glowOpacity;
+    SP<Config::Values::CFloatValue> glowBurn;
+    SP<Config::Values::CFloatValue> glowLength;
+    SP<Config::Values::CIntValue> glowFadeTimeMs;
+    SP<Config::Values::CFloatValue> glowMinSpeed;
+    SP<Config::Values::CFloatValue> glowFullSpeed;
+    SP<Config::Values::CFloatValue> glowResolution;
+    SP<Config::Values::CFloatValue> speedDampingMs;
     SP<Config::Values::CBoolValue> debug;
 };
 
@@ -85,7 +107,7 @@ hcb::BlurConfig g_config{
     .samples = 16,
     .exposure = 10ms,
     .fadeTime = 18ms,
-    .historyRetention = 60ms,
+    .historyRetention = 85ms,
     .minSpeed = 800.0,
     .fullSpeed = 1400.0,
     .maxLength = 180.0,
@@ -98,6 +120,24 @@ hcb::BlurConfig g_config{
 bool g_enabled = true;
 bool g_hideCursorOnMotion = true;
 double g_hideSpeed = 830.0;
+hcb::GlowOptions g_glow{
+    .enabled = false,
+    .colorRGB = 0x00FF55,
+    .coreColorRGB = 0xFFFFFF,
+    .tailColorRGB = 0x6B1A8B,
+    .sigma = 8.0,
+    .opacity = 1.2,
+    .burn = 1.5,
+    .trailEnabled = true,
+    .trailWidth = 6.0,
+    .speedFactor = 1.0,
+    .resolution = 0.5,
+};
+double g_glowLength = 220.0;
+std::chrono::milliseconds g_glowFadeTime{45};
+double g_glowMinSpeed = 200.0;
+double g_glowFullSpeed = 1400.0;
+double g_speedDampingMs = 18.0;
 bool g_debug = false;
 V2ConfigValues g_cfg;
 
@@ -106,11 +146,14 @@ CFunctionHook* g_renderHook = nullptr;
 CHyprSignalListener g_configReloadListener;
 CHyprSignalListener g_monitorAddedListener;
 CHyprSignalListener g_monitorRemovedListener;
+CHyprSignalListener g_cursorChangedListener;
 SP<CEventLoopTimer> g_fadeTimer;
 hcb::MotionHistory g_history{g_config};
 hcb::RasterWorkspace g_rasterWorkspace;
+double g_dampedSpeed = 0.0;
+hcb::TimePoint g_lastDampTime{};
 
-// Each entry represents one lock acquired by this plugin.
+// Each entry represents one software-cursor lock acquired by this plugin.
 std::unordered_map<std::string, PHLMONITOR> g_cursorLocks;
 bool g_pluginActive = false;
 bool g_inputHookNotified = false;
@@ -136,7 +179,7 @@ struct SourceCache {
     hcb::TimePoint refreshed{};
     std::vector<std::uint8_t> rgbaTopDown;
 
-    // A bounded cache avoids re-scaling for every alternating output.
+    // LRU cache (max 4 entries) avoids re-scaling across mixed-DPI outputs.
     hcb::PreparedCursorCache prepared;
     bool dirty = false;
 
@@ -165,12 +208,78 @@ struct OutputTextureCache {
 };
 
 SourceCache g_sourceCache;
-CHyprSignalListener g_cursorChangedListener;
 std::unordered_map<std::string, OutputTextureCache> g_outputTextures;
+std::unordered_map<std::string, OutputTextureCache> g_outputGlowTextures;
 
 using OnMouseMovedFn = void (*)(CInputManager*, IPointer::SMotionEvent);
 using RenderSoftwareCursorsFn = void (*)(Pointer::CPointerManager*, Render::CRenderContext&, PHLMONITOR,
                                           const Time::steady_tp&, CRegion&, std::optional<Vector2D>, bool, bool);
+
+double safeFiniteClamp(double value, double fallback, double lo, double hi) noexcept {
+    return std::clamp(std::isfinite(value) ? value : fallback, lo, hi);
+}
+
+void resetDampedSpeed() noexcept {
+    g_dampedSpeed = 0.0;
+    g_lastDampTime = {};
+}
+
+double updateDampedSpeed(double rawSpeed, hcb::TimePoint now) {
+    if (!std::isfinite(rawSpeed) || rawSpeed < 0.0)
+        rawSpeed = 0.0;
+    if (g_lastDampTime.time_since_epoch().count() == 0) {
+        g_lastDampTime = now;
+        g_dampedSpeed = rawSpeed;
+        return g_dampedSpeed;
+    }
+    const double dtSec = std::clamp(std::chrono::duration<double>(now - g_lastDampTime).count(), 0.0, 0.025);
+    g_lastDampTime = now;
+    if (dtSec <= 0.0)
+        return g_dampedSpeed;
+    if (g_speedDampingMs <= 0.5) {
+        g_dampedSpeed = rawSpeed;
+        return g_dampedSpeed;
+    }
+    // Tunable asymmetric damping: crisp attack (35% of damping) + smooth release.
+    const double releaseSec = g_speedDampingMs * 0.001;
+    const double attackSec = std::max(0.002, releaseSec * 0.35);
+    const double tau = rawSpeed > g_dampedSpeed ? attackSec : releaseSec;
+    const double alpha = 1.0 - std::exp(-dtSec / tau);
+    g_dampedSpeed += (rawSpeed - g_dampedSpeed) * alpha;
+    if (g_dampedSpeed < 1.0 && rawSpeed <= 1.0)
+        g_dampedSpeed = 0.0;
+    return g_dampedSpeed;
+}
+
+double easeInOut(double t) noexcept {
+    const double x = std::clamp(t, 0.0, 1.0);
+    return x * x * (3.0 - 2.0 * x);
+}
+
+double dampedBlurIntensity(double speed, hcb::TimePoint now) {
+    if (g_history.empty() || speed <= g_config.minSpeed)
+        return 0.0;
+    const double ageMs = std::max(0.0, std::chrono::duration<double, std::milli>(now - g_history.newestTime()).count());
+    const double fadeMs = std::max(1.0, static_cast<double>(g_config.fadeTime.count()));
+    const double freshness = easeInOut(1.0 - ageMs / fadeMs);
+    if (freshness <= 0.0)
+        return 0.0;
+    const double span = std::max(1.0, g_config.fullSpeed - g_config.minSpeed);
+    const double ramp = easeInOut((speed - g_config.minSpeed) / span);
+    return ramp * freshness;
+}
+
+double computeGlowSpeedFactor(double speed, hcb::TimePoint now) {
+    if (!g_glow.enabled || g_history.empty())
+        return 0.0;
+    const double span = std::max(1.0, g_glowFullSpeed - g_glowMinSpeed);
+    const double rawSpeed = std::clamp((speed - g_glowMinSpeed) / span, 0.0, 1.0);
+    const double smoothSpeed = easeInOut(rawSpeed);
+    const double ageMs = std::max(0.0, std::chrono::duration<double, std::milli>(now - g_history.newestTime()).count());
+    const double fadeMs = std::max(1.0, static_cast<double>(g_glowFadeTime.count()));
+    const double fade = easeInOut(1.0 - ageMs / fadeMs);
+    return smoothSpeed * fade;
+}
 
 std::uint64_t hashBytesFNV1a(const std::uint8_t* data, std::size_t size) noexcept {
     std::uint64_t hash = 14695981039346656037ULL;
@@ -239,9 +348,6 @@ struct PixelUnpackState {
     }
 };
 
-// The 0.57.2 OpenGL backend is owned by a CUniquePointer, whereas
-// CFramebufferBindingGuard expects a CWeakPointer. Save and restore both
-// framebuffer bindings through the backend's cached-state API.
 class ScopedFramebufferState {
   public:
     explicit ScopedFramebufferState(Render::GL::CHyprOpenGLImpl& backend) : m_backend(backend) {
@@ -329,6 +435,14 @@ void pruneDisconnectedMonitors() {
                 break;
             }
         }
+        if (!needEGL) {
+            for (const auto& [name, _] : g_outputGlowTextures) {
+                if (!active.contains(name)) {
+                    needEGL = true;
+                    break;
+                }
+            }
+        }
         if (needEGL) {
             Render::GL::g_pHyprOpenGL->makeEGLCurrent();
             for (auto it = g_outputTextures.begin(); it != g_outputTextures.end();) {
@@ -337,12 +451,18 @@ void pruneDisconnectedMonitors() {
                 else
                     ++it;
             }
+            for (auto it = g_outputGlowTextures.begin(); it != g_outputGlowTextures.end();) {
+                if (!active.contains(it->first))
+                    it = g_outputGlowTextures.erase(it);
+                else
+                    ++it;
+            }
         }
     }
 }
 
 void lockCursorForMonitor(const PHLMONITOR& monitor) {
-    if (!g_pluginActive || !g_enabled || !Pointer::mgr() || !monitor ||
+    if (!g_pluginActive || (!g_enabled && !g_glow.enabled) || !Pointer::mgr() || !monitor ||
         !monitor->m_enabled || !monitor->m_output || monitor->isMirror() ||
         g_cursorLocks.contains(monitor->m_name))
         return;
@@ -366,7 +486,7 @@ void unlockAllCursorMonitors() {
 }
 
 void syncCursorLocks() {
-    if (!g_pluginActive || !g_enabled) {
+    if (!g_pluginActive || (!g_enabled && !g_glow.enabled)) {
         unlockAllCursorMonitors();
         return;
     }
@@ -409,6 +529,41 @@ void registerConfig(HANDLE handle) {
     g_cfg.hideSpeed = makeShared<Config::Values::CFloatValue>(
         ConfigKeys::HIDE_SPEED, "pointer speed in logical px/s above which the original cursor is hidden",
         static_cast<float>(g_hideSpeed));
+    g_cfg.glowEnabled = makeShared<Config::Values::CBoolValue>(
+        ConfigKeys::GLOW_ENABLED, "enable cursor trail glow halo", g_glow.enabled);
+    g_cfg.glowColor = makeShared<Config::Values::CIntValue>(
+        ConfigKeys::GLOW_COLOR, "glow main RGB color as 0xRRGGBB",
+        static_cast<int64_t>(g_glow.colorRGB));
+    g_cfg.glowTailColor = makeShared<Config::Values::CIntValue>(
+        ConfigKeys::GLOW_TAIL_COLOR, "glow trail tip RGB color as 0xRRGGBB",
+        static_cast<int64_t>(g_glow.tailColorRGB));
+    g_cfg.glowSigma = makeShared<Config::Values::CFloatValue>(
+        ConfigKeys::GLOW_SIGMA, "glow spread radius in output pixels",
+        static_cast<float>(g_glow.sigma));
+    g_cfg.glowOpacity = makeShared<Config::Values::CFloatValue>(
+        ConfigKeys::GLOW_OPACITY, "glow brightness intensity",
+        static_cast<float>(g_glow.opacity));
+    g_cfg.glowBurn = makeShared<Config::Values::CFloatValue>(
+        ConfigKeys::GLOW_BURN, "how strongly the core burns toward white with speed",
+        static_cast<float>(g_glow.burn));
+    g_cfg.glowLength = makeShared<Config::Values::CFloatValue>(
+        ConfigKeys::GLOW_LENGTH, "independent glow trail max length in logical px",
+        static_cast<float>(g_glowLength));
+    g_cfg.glowFadeTimeMs = makeShared<Config::Values::CIntValue>(
+        ConfigKeys::GLOW_FADE_TIME, "independent glow trail fade duration in ms",
+        static_cast<int64_t>(g_glowFadeTime.count()));
+    g_cfg.glowMinSpeed = makeShared<Config::Values::CFloatValue>(
+        ConfigKeys::GLOW_MIN_SPEED, "independent speed in px/s where glow starts ramping up",
+        static_cast<float>(g_glowMinSpeed));
+    g_cfg.glowFullSpeed = makeShared<Config::Values::CFloatValue>(
+        ConfigKeys::GLOW_FULL_SPEED, "independent speed in px/s where glow reaches full brightness",
+        static_cast<float>(g_glowFullSpeed));
+    g_cfg.glowResolution = makeShared<Config::Values::CFloatValue>(
+        ConfigKeys::GLOW_RESOLUTION, "glow output resolution scale (0.5 = fast half-res, 1.0 = full-res sharp)",
+        static_cast<float>(g_glow.resolution));
+    g_cfg.speedDampingMs = makeShared<Config::Values::CFloatValue>(
+        ConfigKeys::SPEED_DAMPING, "release damping time constant in ms for smooth easing (0 = raw)",
+        static_cast<float>(g_speedDampingMs));
     g_cfg.debug = makeShared<Config::Values::CBoolValue>(
         ConfigKeys::DEBUG, "enable diagnostic Hyprland notifications",
         g_debug);
@@ -424,11 +579,23 @@ void registerConfig(HANDLE handle) {
     HyprlandAPI::addConfigValueV2(handle, g_cfg.trailFade);
     HyprlandAPI::addConfigValueV2(handle, g_cfg.hideCursorOnMotion);
     HyprlandAPI::addConfigValueV2(handle, g_cfg.hideSpeed);
+    HyprlandAPI::addConfigValueV2(handle, g_cfg.glowEnabled);
+    HyprlandAPI::addConfigValueV2(handle, g_cfg.glowColor);
+    HyprlandAPI::addConfigValueV2(handle, g_cfg.glowTailColor);
+    HyprlandAPI::addConfigValueV2(handle, g_cfg.glowSigma);
+    HyprlandAPI::addConfigValueV2(handle, g_cfg.glowOpacity);
+    HyprlandAPI::addConfigValueV2(handle, g_cfg.glowBurn);
+    HyprlandAPI::addConfigValueV2(handle, g_cfg.glowLength);
+    HyprlandAPI::addConfigValueV2(handle, g_cfg.glowFadeTimeMs);
+    HyprlandAPI::addConfigValueV2(handle, g_cfg.glowMinSpeed);
+    HyprlandAPI::addConfigValueV2(handle, g_cfg.glowFullSpeed);
+    HyprlandAPI::addConfigValueV2(handle, g_cfg.glowResolution);
+    HyprlandAPI::addConfigValueV2(handle, g_cfg.speedDampingMs);
     HyprlandAPI::addConfigValueV2(handle, g_cfg.debug);
 }
 
 void syncConfigFromHyprland() {
-    const bool wasEnabled = g_enabled;
+    const bool wasActive = g_enabled || g_glow.enabled;
     if (g_cfg.enabled)
         g_enabled = g_cfg.enabled->value();
 
@@ -451,24 +618,50 @@ void syncConfigFromHyprland() {
         next.oldSampleFade = static_cast<double>(g_cfg.trailFade->value());
     if (g_cfg.hideCursorOnMotion)
         g_hideCursorOnMotion = g_cfg.hideCursorOnMotion->value();
-    if (g_cfg.hideSpeed) {
-        const double speed = static_cast<double>(g_cfg.hideSpeed->value());
-        g_hideSpeed = std::isfinite(speed) ? std::clamp(speed, 0.0, 20000.0) : 830.0;
-    }
+    if (g_cfg.hideSpeed)
+        g_hideSpeed = safeFiniteClamp(static_cast<double>(g_cfg.hideSpeed->value()), 830.0, 0.0, 20000.0);
+    if (g_cfg.glowEnabled)
+        g_glow.enabled = g_cfg.glowEnabled->value();
+    if (g_cfg.glowColor)
+        g_glow.colorRGB = static_cast<std::uint32_t>(g_cfg.glowColor->value()) & 0xFFFFFFu;
+    if (g_cfg.glowTailColor)
+        g_glow.tailColorRGB = static_cast<std::uint32_t>(g_cfg.glowTailColor->value()) & 0xFFFFFFu;
+    if (g_cfg.glowSigma)
+        g_glow.sigma = safeFiniteClamp(static_cast<double>(g_cfg.glowSigma->value()), 8.0, 0.0, 32.0);
+    if (g_cfg.glowOpacity)
+        g_glow.opacity = safeFiniteClamp(static_cast<double>(g_cfg.glowOpacity->value()), 1.2, 0.0, 16.0);
+    if (g_cfg.glowBurn)
+        g_glow.burn = safeFiniteClamp(static_cast<double>(g_cfg.glowBurn->value()), 1.5, 0.0, 6.0);
+    if (g_cfg.glowLength)
+        g_glowLength = safeFiniteClamp(static_cast<double>(g_cfg.glowLength->value()), 220.0, 10.0, 1024.0);
+    if (g_cfg.glowFadeTimeMs)
+        g_glowFadeTime = std::chrono::milliseconds{std::clamp<int64_t>(g_cfg.glowFadeTimeMs->value(), 5, 500)};
+    if (g_cfg.glowMinSpeed)
+        g_glowMinSpeed = safeFiniteClamp(static_cast<double>(g_cfg.glowMinSpeed->value()), 200.0, 0.0, 20000.0);
+    if (g_cfg.glowFullSpeed)
+        g_glowFullSpeed = safeFiniteClamp(static_cast<double>(g_cfg.glowFullSpeed->value()), 1400.0, g_glowMinSpeed + 1.0, 40000.0);
+    if (g_cfg.glowResolution)
+        g_glow.resolution = safeFiniteClamp(static_cast<double>(g_cfg.glowResolution->value()), 0.5, 0.5, 1.0);
+    if (g_cfg.speedDampingMs)
+        g_speedDampingMs = safeFiniteClamp(static_cast<double>(g_cfg.speedDampingMs->value()), 18.0, 0.0, 120.0);
     if (g_cfg.debug)
         g_debug = g_cfg.debug->value();
 
-    // Sanitize raw durations before adding the retention margin.
+    // Sanitize raw durations BEFORE computing historyRetention (PR #12).
     next.historyRetention = 3000ms;
     g_config = hcb::sanitizeBlurConfig(next);
-    g_config.historyRetention = std::max(g_config.exposure, g_config.fadeTime) + 40ms;
+    g_config.historyRetention = std::min(
+        std::chrono::milliseconds{3000},
+        std::max({g_config.exposure, g_config.fadeTime, g_glowFadeTime}) + 40ms);
     g_history.setConfig(g_config);
 
     syncCursorLocks();
 
-    if (wasEnabled && !g_enabled) {
+    const bool isActive = g_enabled || g_glow.enabled;
+    if (wasActive && !isActive) {
         damageLastBlurBoxes();
         g_history.clear();
+        resetDampedSpeed();
         if (g_fadeTimer)
             g_fadeTimer->updateTimeout(std::nullopt);
     }
@@ -544,12 +737,8 @@ std::vector<std::uint8_t> readTextureRGBA(const SP<Render::ITexture>& texture) {
         return {};
     }
 
-    // Hyprland uploads cursor textures with row 0 at GL texel y = 0 (top row),
-    // so glReadPixels already returns top-down rows. Flipping here inverted the trail.
     std::vector<std::uint8_t> topDown = std::move(bottomUp);
 
-    // glReadPixels ignores GL_TEXTURE_SWIZZLE state; apply it on CPU so the
-    // rasterizer sees the same RGBA order Hyprland samples on screen.
     const bool identitySwizzle = swizzle[0] == GL_RED && swizzle[1] == GL_GREEN &&
                                  swizzle[2] == GL_BLUE && swizzle[3] == GL_ALPHA;
     if (!identitySwizzle) {
@@ -620,8 +809,6 @@ const hcb::PreparedCursor* preparedCursorFor(const SP<Render::ITexture>& texture
             g_sourceCache.alphaPixels = alphaPixels;
             g_sourceCache.valid = (peakAlpha >= 64 && alphaPixels >= 4);
             g_sourceCache.rgbaTopDown = std::move(pixels);
-            // Invalidate PreparedCursor whenever texture identity OR content changes,
-            // even when dimensions stay identical.
             g_sourceCache.prepared.clear();
 
             if (!g_sourceCache.valid) {
@@ -647,50 +834,48 @@ const hcb::PreparedCursor* preparedCursorFor(const SP<Render::ITexture>& texture
     }
 }
 
-CursorPath buildCursorPath(Pointer::CPointerManager* pointer, const PHLMONITOR& monitor,
-                           int cursorWidth, int cursorHeight) {
+CursorPath buildCursorPathWith(Pointer::CPointerManager* pointer, const PHLMONITOR& monitor,
+                               int cursorWidth, int cursorHeight,
+                               std::chrono::milliseconds windowMs, double maxLengthLogical,
+                               double fadeExponent, int padding) {
     CursorPath result;
-    if (!pointer || !monitor || g_history.empty() || cursorWidth <= 0 || cursorHeight <= 0)
+    if (!pointer || !monitor || g_history.empty() || cursorWidth <= 0 || cursorHeight <= 0 ||
+        maxLengthLogical <= 0.5 || windowMs.count() <= 0)
         return result;
 
-    // Anchor the integration window to the newest recorded pointer event so
-    // fade_time can decay the trail cleanly even when fade_time > exposure.
     const auto endTime = g_history.newestTime();
-    const auto fromTime = endTime - g_config.exposure;
+    const auto fromTime = endTime - windowMs;
     const auto history = g_history.pointsBetween(fromTime, endTime);
     if (history.size() < 2)
         return result;
 
     const double scale = monitor->m_scale;
     const Vector2D offset = (pointer->hotspot() + monitor->m_position) * scale;
-    auto reversePath = hcb::sampleExposurePath(history, scale, g_config.maxLength,
-        std::chrono::duration<double>(g_config.exposure).count(), g_config.oldSampleFade);
-    if (reversePath.empty())
+    const double exposureSeconds = std::max(1e-4, std::chrono::duration<double>(windowMs).count());
+    auto sampledPath = hcb::sampleExposurePath(history, scale, maxLengthLogical, exposureSeconds, fadeExponent);
+    if (sampledPath.empty())
         return result;
 
-    double includedWeight = 0;
-    for (auto& point : reversePath) {
+    double includedWeight = 0.0;
+    for (auto& point : sampledPath) {
         point.x -= offset.x;
         point.y -= offset.y;
         includedWeight += point.weight;
     }
-    if (includedWeight <= 0)
+    if (includedWeight <= 0.0)
         return result;
 
     double minX = std::numeric_limits<double>::max();
     double minY = std::numeric_limits<double>::max();
     double maxX = std::numeric_limits<double>::lowest();
     double maxY = std::numeric_limits<double>::lowest();
-    for (const auto& point : reversePath) {
+    for (const auto& point : sampledPath) {
         minX = std::min(minX, point.x);
         minY = std::min(minY, point.y);
         maxX = std::max(maxX, point.x + cursorWidth);
         maxY = std::max(maxY, point.y + cursorHeight);
     }
 
-    const int padding = g_config.gaussianSigma > 0.01
-        ? static_cast<int>(std::ceil(g_config.gaussianSigma * 3.0)) + 2
-        : 2;
     const int left = static_cast<int>(std::floor(minX)) - padding;
     const int top = static_cast<int>(std::floor(minY)) - padding;
     const int right = static_cast<int>(std::ceil(maxX)) + padding;
@@ -702,9 +887,9 @@ CursorPath buildCursorPath(Pointer::CPointerManager* pointer, const PHLMONITOR& 
 
     result.bounds = CBox{static_cast<double>(left), static_cast<double>(top),
                          static_cast<double>(width), static_cast<double>(height)};
-    result.points.reserve(reversePath.size());
+    result.points.reserve(sampledPath.size());
     const double invWeight = 1.0 / includedWeight;
-    for (auto point : reversePath) {
+    for (auto point : sampledPath) {
         point.x -= left;
         point.y -= top;
         point.weight *= invWeight;
@@ -713,8 +898,32 @@ CursorPath buildCursorPath(Pointer::CPointerManager* pointer, const PHLMONITOR& 
     return result;
 }
 
-SP<Render::ITexture> uploadBlurTexture(const std::string& monitorName, const hcb::BlurBitmap& bitmap,
-                                       const SP<Render::ITexture>& sourceTexture) {
+int blurPaddingPx() {
+    return g_config.gaussianSigma > 0.01 ? static_cast<int>(std::ceil(g_config.gaussianSigma * 3.0)) + 2 : 2;
+}
+
+int glowPaddingPx() {
+    if (g_glow.sigma <= 0.05)
+        return 12;
+    // Full-res reach of oct3 3-pass box blur + soft feather margin.
+    const double s3 = std::min(g_glow.sigma * 1.15, 16.0);
+    const double rFull = std::ceil(s3 * 3.0) * 4.0 + 16.0;
+    return std::clamp(static_cast<int>(rFull), 16, 256);
+}
+
+CBox unionBoxes(const CBox& a, const CBox& b) {
+    if (a.empty()) return b;
+    if (b.empty()) return a;
+    const double l = std::min(a.x, b.x);
+    const double t = std::min(a.y, b.y);
+    const double r = std::max(a.x + a.w, b.x + b.w);
+    const double bot = std::max(a.y + a.h, b.y + b.h);
+    return CBox{l, t, r - l, bot - t};
+}
+
+SP<Render::ITexture> uploadBitmapTexture(std::unordered_map<std::string, OutputTextureCache>& cacheMap,
+                                         const std::string& monitorName, const hcb::BlurBitmap& bitmap,
+                                         const SP<Render::ITexture>& sourceTexture) {
     if (!g_pHyprRenderer || g_pHyprRenderer->type() != Render::IHyprRenderer::RT_GL ||
         !Render::GL::g_pHyprOpenGL || bitmap.width <= 0 || bitmap.height <= 0 || bitmap.bgra.empty())
         return nullptr;
@@ -722,12 +931,10 @@ SP<Render::ITexture> uploadBlurTexture(const std::string& monitorName, const hcb
     auto& backend = Render::GL::g_pHyprOpenGL;
     backend->makeEGLCurrent();
 
-    auto& cache = g_outputTextures[monitorName];
+    auto& cache = cacheMap[monitorName];
     auto* pixels = const_cast<unsigned char*>(bitmap.bgra.data());
 
     if (!cache.texture || !cache.texture->ok() || cache.width != bitmap.width || cache.height != bitmap.height) {
-        // Same Hyprland overload validated by the 0.4.10/0.4.11 color probe:
-        // expects BGRA bytes and sets the R/B texture swizzle internally.
         cache.texture = g_pHyprRenderer->createTexture(bitmap.width, bitmap.height, pixels);
         if (!cache.texture || !cache.texture->ok()) {
             cache.texture.reset();
@@ -753,7 +960,7 @@ SP<Render::ITexture> uploadBlurTexture(const std::string& monitorName, const hcb
         glBindTexture(GL_TEXTURE_2D, static_cast<GLuint>(previousBinding));
         const GLenum uploadError = glGetError();
         if (uploadError != GL_NO_ERROR) {
-            reportStageOnce("texture-update-failed", "OpenGL failed to update the cached blur texture (error 0x" +
+            reportStageOnce("texture-update-failed", "OpenGL failed to update the cached overlay texture (error 0x" +
                             std::to_string(uploadError) + ").", CHyprColor{1.0, 0.2, 0.2, 1.0});
             return nullptr;
         }
@@ -770,7 +977,6 @@ void damageTrailOnMonitor(Pointer::CPointerManager* pointer, const PHLMONITOR& m
     if (!pointer || !monitor || !monitor->m_enabled || !monitor->m_output || monitor->isMirror())
         return;
 
-    // Preserve validated old/new damage tracking.
     const auto previous = g_lastBlurBoxes.find(monitor->m_name);
     if (previous != g_lastBlurBoxes.end())
         addClippedMonitorDamage(monitor, previous->second);
@@ -778,18 +984,29 @@ void damageTrailOnMonitor(Pointer::CPointerManager* pointer, const PHLMONITOR& m
     const Vector2D cursorSize = pointer->cursorSizeLogical();
     const int width = static_cast<int>(std::lround(cursorSize.x * monitor->m_scale));
     const int height = static_cast<int>(std::lround(cursorSize.y * monitor->m_scale));
-    const auto path = buildCursorPath(pointer, monitor, width, height);
-    if (path.bounds.empty()) {
+    CBox bounds;
+    if (g_enabled && g_config.maxLength > 0.5) {
+        const auto blurPath = buildCursorPathWith(pointer, monitor, width, height,
+                                                  g_config.exposure, g_config.maxLength,
+                                                  g_config.oldSampleFade, blurPaddingPx());
+        bounds = unionBoxes(bounds, blurPath.bounds);
+    }
+    if (g_glow.enabled && g_glowLength > 0.5) {
+        const auto glowPath = buildCursorPathWith(pointer, monitor, width, height,
+                                                  g_glowFadeTime, g_glowLength, 1.0, glowPaddingPx());
+        bounds = unionBoxes(bounds, glowPath.bounds);
+    }
+    if (bounds.empty()) {
         g_lastBlurBoxes.erase(monitor->m_name);
         return;
     }
 
-    addClippedMonitorDamage(monitor, path.bounds);
-    g_lastBlurBoxes[monitor->m_name] = path.bounds;
+    addClippedMonitorDamage(monitor, bounds);
+    g_lastBlurBoxes[monitor->m_name] = bounds;
 }
 
 void addDamageForTrail() {
-    if (!g_pluginActive || !g_enabled || !Pointer::mgr() || !State::monitorState())
+    if (!g_pluginActive || (!g_enabled && !g_glow.enabled) || !Pointer::mgr() || !State::monitorState())
         return;
     auto* pointer = Pointer::mgr().get();
     if (!pointer)
@@ -807,20 +1024,26 @@ void armFadeTimer() {
         g_fadeTimer = makeShared<CEventLoopTimer>(
             std::nullopt,
             [](SP<CEventLoopTimer> timer, void*) {
-                if (!g_pluginActive || !g_enabled) {
+                if (!g_pluginActive || (!g_enabled && !g_glow.enabled)) {
                     damageLastBlurBoxes();
+                    resetDampedSpeed();
                     timer->updateTimeout(std::nullopt);
                     return;
                 }
 
                 const auto now = hcb::Clock::now();
-                if (g_history.state(now).intensity > 0.001) {
+                const auto tState = g_history.state(now);
+                const double speed = updateDampedSpeed(tState.speed, now);
+                const bool tBlur = g_enabled && dampedBlurIntensity(speed, now) > 0.001;
+                const bool tGlow = g_glow.enabled && computeGlowSpeedFactor(speed, now) > 0.001;
+                if (tBlur || tGlow) {
                     addDamageForTrail();
-                    timer->updateTimeout(16ms);
+                    timer->updateTimeout(8ms);
                 } else {
                     damageLastBlurBoxes();
                     pruneDisconnectedMonitors();
                     timer->updateTimeout(std::nullopt);
+                    resetDampedSpeed();
                     g_history.clear();
                 }
             },
@@ -828,108 +1051,153 @@ void armFadeTimer() {
         g_pEventLoopManager->addTimer(g_fadeTimer);
     }
 
-    g_fadeTimer->updateTimeout(16ms);
+    g_fadeTimer->updateTimeout(8ms);
 }
 
-// The native renderer also acknowledges cursor-surface frames. When replacing
-// its pass, submit an opaque head at the actual cursor position so the pointer
-// remains visible throughout the trail fade.
-void submitReplacementCursor(Pointer::CPointerManager* pointer, Render::CRenderContext& ctx,
-                             const PHLMONITOR& monitor, const SP<Render::ITexture>& texture,
-                             const Time::steady_tp& now) {
+// Acknowledges Wayland surface frame callbacks when suppressing the native
+// software-cursor pass so animated client cursors do not stall (PR #9).
+void sendCursorSurfaceFeedback(Pointer::CPointerManager* pointer, Render::CRenderContext& ctx,
+                               const PHLMONITOR& monitor, const Time::steady_tp& now) {
     auto box = pointer->getCursorBoxGlobal().copy().translate(-monitor->m_position);
     if (box.intersection(CBox{{}, monitor->m_size}).empty())
         return;
-
-    CTexPassElement::SRenderData data;
-    data.tex = texture;
-    data.box = box.scale(monitor->m_scale).round();
-    g_pHyprRenderer->addPassElement(ctx, makeUnique<CTexPassElement>(std::move(data)));
 
     const auto surface = pointer->currentCursorImage().surface.lock();
     if (surface && surface->resource() && !ctx.m_blockSurfaceFeedback)
         surface->resource()->frame(now);
 }
 
-// Draws the afterimage motion-blur trail pass. Returns true only when a valid
-// blur texture was actually submitted for this frame.
-bool drawCursorBlurOverlay(Pointer::CPointerManager* pointer, Render::CRenderContext& ctx, const PHLMONITOR& monitor,
-                           const Time::steady_tp* replacementFrameTime = nullptr) {
+struct PreparedEffectPasses {
+    SP<Render::ITexture> sourceTex;
+    SP<Render::ITexture> glowTex;
+    CBox glowBox;
+    SP<Render::ITexture> blurTex;
+    CBox box;
+    double dampedSpeed = 0.0;
+    bool hasAny() const noexcept { return (glowTex && glowTex->ok()) || (blurTex && blurTex->ok()); }
+};
+
+void submitPassTexture(Render::CRenderContext& ctx, SP<Render::ITexture> tex, const CBox& box) {
+    if (!tex || !tex->ok() || !g_pHyprRenderer)
+        return;
+    CTexPassElement::SRenderData data;
+    data.tex = std::move(tex);
+    auto renderBox = box.copy();
+    renderBox.round();
+    data.box = renderBox;
+    data.a = 1.F;
+    g_pHyprRenderer->addPassElement(ctx, makeUnique<CTexPassElement>(std::move(data)));
+}
+
+PreparedEffectPasses prepareMotionEffectPasses(Pointer::CPointerManager* pointer, const PHLMONITOR& monitor) {
+    PreparedEffectPasses out;
     if (!pointer || !monitor || !g_pHyprRenderer || !g_pHyprRenderer->shouldRenderCursor())
-        return false;
+        return out;
+
+    const bool wantBlur = g_enabled && g_config.opacity > 0.001 && g_config.maxLength > 0.5;
+    const bool wantGlow = g_glow.enabled && g_glow.opacity > 0.001 && g_glowLength > 0.5;
+    if (!wantBlur && !wantGlow)
+        return out;
 
     const auto now = hcb::Clock::now();
     const auto motion = g_history.state(now);
-    if (motion.intensity <= 0.001 || g_config.opacity <= 0.001 || g_config.maxLength <= 0.5)
-        return false;
+    const double speed = updateDampedSpeed(motion.speed, now);
+    out.dampedSpeed = speed;
+    const double blurIntensity = wantBlur ? dampedBlurIntensity(speed, now) : 0.0;
+    const double glowSpeedFactor = wantGlow ? computeGlowSpeedFactor(speed, now) : 0.0;
+    const bool drawBlur = wantBlur && blurIntensity > 0.001;
+    const bool drawGlow = wantGlow && glowSpeedFactor > 0.001;
+    if (!drawBlur && !drawGlow)
+        return out;
 
     auto sourceTexture = pointer->getCurrentCursorTexture();
     if (!sourceTexture || !sourceTexture->ok()) {
         reportStageOnce("no-source-texture", "no usable source cursor texture was returned.",
                         CHyprColor{1.0, 0.45, 0.1, 1.0});
-        return false;
+        return out;
     }
 
     const Vector2D cursorSize = pointer->cursorSizeLogical();
     const int cursorWidth = static_cast<int>(std::lround(cursorSize.x * monitor->m_scale));
     const int cursorHeight = static_cast<int>(std::lround(cursorSize.y * monitor->m_scale));
     if (cursorWidth <= 0 || cursorHeight <= 0)
-        return false;
+        return out;
 
     const auto* prepared = preparedCursorFor(sourceTexture, cursorWidth, cursorHeight, now);
     if (!prepared)
-        return false;
+        return out;
 
-    const auto path = buildCursorPath(pointer, monitor, cursorWidth, cursorHeight);
-    if (path.points.empty() || path.bounds.empty())
-        return false;
+    out.sourceTex = sourceTexture;
 
-    const int canvasWidth = static_cast<int>(std::lround(path.bounds.w));
-    const int canvasHeight = static_cast<int>(std::lround(path.bounds.h));
-    hcb::BlurBitmap bitmap;
-    try {
-        bitmap = hcb::rasterizeMotionBlur(*prepared, canvasWidth, canvasHeight, path.points,
-                                          g_config.opacity * motion.intensity, g_config.gaussianSigma,
-                                          &g_rasterWorkspace);
-    } catch (const std::exception& e) {
-        reportStageOnce("rasterizer-failed", std::string("afterimage rasterizer failed: ") + e.what(),
-                        CHyprColor{1.0, 0.2, 0.2, 1.0});
-        return false;
+    if (drawGlow) {
+        const auto glowPath = buildCursorPathWith(pointer, monitor, cursorWidth, cursorHeight,
+                                                  g_glowFadeTime, g_glowLength, 1.0, glowPaddingPx());
+        if (!glowPath.points.empty() && !glowPath.bounds.empty()) {
+            hcb::GlowOptions frameGlow = g_glow;
+            frameGlow.enabled = true;
+            frameGlow.speedFactor = glowSpeedFactor;
+            // Scale ribbon thickness to the active cursor dimensions on this monitor.
+            frameGlow.trailWidth = std::clamp(std::min(cursorWidth, cursorHeight) * 0.55, 6.0, 48.0);
+            try {
+                const auto gw = static_cast<int>(std::lround(glowPath.bounds.w));
+                const auto gh = static_cast<int>(std::lround(glowPath.bounds.h));
+                // Center the vector ribbon along the middle of the cursor silhouette.
+                auto& ribbonPts = g_rasterWorkspace.ribbonPts;
+                ribbonPts.clear();
+                ribbonPts.reserve(glowPath.points.size());
+                const double halfW = static_cast<double>(cursorWidth) * 0.5;
+                const double halfH = static_cast<double>(cursorHeight) * 0.5;
+                for (const auto& pt : glowPath.points)
+                    ribbonPts.push_back({pt.x + halfW, pt.y + halfH, pt.weight});
+                auto glowBmp = hcb::rasterizeGlowTrailHull(gw, gh, ribbonPts, *prepared, frameGlow, glowSpeedFactor, &g_rasterWorkspace);
+                if (glowBmp.maxAlpha >= 4) {
+                    out.glowBox = glowPath.bounds;
+                    out.glowTex = uploadBitmapTexture(g_outputGlowTextures, monitor->m_name, glowBmp, sourceTexture);
+                }
+            } catch (const std::exception& e) {
+                reportStageOnce("glow-rasterizer-failed", std::string("glow rasterizer failed: ") + e.what(),
+                                CHyprColor{1.0, 0.2, 0.2, 1.0});
+            }
+        }
     }
 
-    if (bitmap.maxAlpha < 4)
-        return false;
-
-    auto blurTexture = uploadBlurTexture(monitor->m_name, bitmap, sourceTexture);
-    if (!blurTexture || !blurTexture->ok()) {
-        reportStageOnce("texture-upload-failed", "could not upload the rasterized afterimage texture to OpenGL.",
-                        CHyprColor{1.0, 0.2, 0.2, 1.0});
-        return false;
+    if (drawBlur) {
+        const auto blurPath = buildCursorPathWith(pointer, monitor, cursorWidth, cursorHeight,
+                                                  g_config.exposure, g_config.maxLength,
+                                                  g_config.oldSampleFade, blurPaddingPx());
+        if (!blurPath.points.empty() && !blurPath.bounds.empty()) {
+            hcb::GlowOptions noGlow;
+            noGlow.enabled = false;
+            try {
+                const auto bw = static_cast<int>(std::lround(blurPath.bounds.w));
+                const auto bh = static_cast<int>(std::lround(blurPath.bounds.h));
+                auto res = hcb::rasterizeMotionEffects(*prepared, bw, bh, blurPath.points,
+                                                       true, g_config.opacity * blurIntensity,
+                                                       g_config.gaussianSigma, noGlow, &g_rasterWorkspace);
+                if (res.blur.maxAlpha >= 4) {
+                    out.box = blurPath.bounds;
+                    out.blurTex = uploadBitmapTexture(g_outputTextures, monitor->m_name, res.blur, sourceTexture);
+                }
+            } catch (const std::exception& e) {
+                reportStageOnce("blur-rasterizer-failed", std::string("blur rasterizer failed: ") + e.what(),
+                                CHyprColor{1.0, 0.2, 0.2, 1.0});
+            }
+        }
     }
 
-    CTexPassElement::SRenderData data;
-    data.tex = std::move(blurTexture);
-    auto renderBox = path.bounds.copy();
-    renderBox.round();
-    data.box = renderBox;
-    data.a = 1.F;
-
-    g_pHyprRenderer->addPassElement(ctx, makeUnique<CTexPassElement>(std::move(data)));
-    if (g_debug && !g_blurSubmittedNotified) {
-        g_blurSubmittedNotified = true;
-        reportStageOnce("blur-submitted", "afterimage motion blur submitted.",
-                        CHyprColor{0.1, 0.75, 0.35, 1.0});
+    if (out.hasAny()) {
+        const CBox rendered = unionBoxes(out.box, out.glowBox);
+        auto& last = g_lastBlurBoxes[monitor->m_name];
+        last = unionBoxes(last, rendered);
     }
-    if (replacementFrameTime)
-        submitReplacementCursor(pointer, ctx, monitor, sourceTexture, *replacementFrameTime);
-    return true;
+    return out;
 }
 
 void hkOnMouseMoved(CInputManager* self, IPointer::SMotionEvent event) {
     const auto original = reinterpret_cast<OnMouseMovedFn>(g_inputHook->m_original);
     original(self, event);
 
-    if (!g_pluginActive || !g_enabled || !self)
+    if (!g_pluginActive || (!g_enabled && !g_glow.enabled) || !self)
         return;
 
     if (g_debug && !g_inputHookNotified) {
@@ -946,43 +1214,63 @@ void hkOnMouseMoved(CInputManager* self, IPointer::SMotionEvent event) {
         reportStageOnce("motion-captured", "pointer motion history captured.");
     }
 
-    if (g_history.state(now).intensity > 0.001) {
+    const auto mState = g_history.state(now);
+    const double speed = updateDampedSpeed(mState.speed, now);
+    const bool blurActive = g_enabled && dampedBlurIntensity(speed, now) > 0.001;
+    const bool glowActive = g_glow.enabled && computeGlowSpeedFactor(speed, now) > 0.001;
+    if (blurActive || glowActive) {
         addDamageForTrail();
         armFadeTimer();
     } else if (!g_lastBlurBoxes.empty()) {
-        // Clear any leftover trail box if speed dropped below minSpeed directly.
         damageLastBlurBoxes();
     }
 }
 
-// In hide-on-motion mode the replacement includes a full-opacity cursor head
-// and sends surface feedback. Failed submissions use the native renderer.
 void hkRenderSoftwareCursorsFor(Pointer::CPointerManager* self, Render::CRenderContext& ctx, PHLMONITOR monitor,
                                 const Time::steady_tp& now, CRegion& damage, std::optional<Vector2D> overridePos,
                                 bool screencopy, bool forceRender) {
     const auto original = reinterpret_cast<RenderSoftwareCursorsFn>(g_renderHook->m_original);
-    const bool canDraw = g_pluginActive && g_enabled && !screencopy && !forceRender && !overridePos;
+    const bool canDraw = g_pluginActive && (g_enabled || g_glow.enabled) && !screencopy && !forceRender && !overridePos;
 
-    if (canDraw && g_hideCursorOnMotion) {
-        const auto motion = g_history.state(hcb::Clock::now());
-        if (motion.speed >= g_hideSpeed && motion.intensity > 0.001) {
-            if (g_debug && !g_renderHookNotified) {
-                g_renderHookNotified = true;
-                reportStageOnce("render-hook", "software-cursor render hook reached (hide-on-motion mode).");
-            }
-            if (drawCursorBlurOverlay(self, ctx, monitor, &now))
-                return;
-        }
+    if (!canDraw) {
+        original(self, ctx, monitor, now, damage, std::move(overridePos), screencopy, forceRender);
+        return;
     }
 
-    original(self, ctx, monitor, now, damage, std::move(overridePos), screencopy, forceRender);
+    auto passes = prepareMotionEffectPasses(self, monitor);
+    const bool hasAny = passes.hasAny();
 
-    if (canDraw) {
+    // 1. Glow goes BELOW the cursor so the halo surrounds it cleanly.
+    if (passes.glowTex && passes.glowTex->ok())
+        submitPassTexture(ctx, std::move(passes.glowTex), passes.glowBox);
+
+    // 2. Cursor head: in hide_cursor_on_motion mode with a valid pass and damped
+    //    speed >= hide_speed, hide the cursor while keeping Wayland frame
+    //    feedback alive so animated client cursors do not stall (PR #9).
+    const bool hideCursor = g_hideCursorOnMotion && hasAny && passes.dampedSpeed >= g_hideSpeed;
+
+    if (hideCursor) {
         if (g_debug && !g_renderHookNotified) {
+            g_renderHookNotified = true;
+            reportStageOnce("render-hook", "software-cursor render hook reached (hide-on-motion mode).");
+        }
+        sendCursorSurfaceFeedback(self, ctx, monitor, now);
+    } else {
+        if (g_debug && !g_renderHookNotified && hasAny) {
             g_renderHookNotified = true;
             reportStageOnce("render-hook", "software-cursor render hook reached (overlay mode).");
         }
-        drawCursorBlurOverlay(self, ctx, monitor);
+        original(self, ctx, monitor, now, damage, std::move(overridePos), screencopy, forceRender);
+    }
+
+    // 3. Motion blur goes ABOVE the cursor.
+    if (passes.blurTex && passes.blurTex->ok())
+        submitPassTexture(ctx, std::move(passes.blurTex), passes.box);
+
+    if (g_debug && !g_blurSubmittedNotified && hasAny) {
+        g_blurSubmittedNotified = true;
+        reportStageOnce("blur-submitted", "motion blur / glow pass submitted.",
+                        CHyprColor{0.1, 0.75, 0.35, 1.0});
     }
 }
 
@@ -1022,6 +1310,7 @@ void cleanup() {
     }
 
     g_history.clear();
+    resetDampedSpeed();
     g_rasterWorkspace.clear();
 
     if (g_renderHook)
@@ -1043,12 +1332,14 @@ void cleanup() {
     if (Render::GL::g_pHyprOpenGL) {
         Render::GL::g_pHyprOpenGL->makeEGLCurrent();
         g_outputTextures.clear();
+        g_outputGlowTextures.clear();
         if (g_readbackFBO) {
             glDeleteFramebuffers(1, &g_readbackFBO);
             g_readbackFBO = 0;
         }
     } else {
         g_outputTextures.clear();
+        g_outputGlowTextures.clear();
         g_readbackFBO = 0;
     }
 
@@ -1096,9 +1387,11 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
         }
 
         g_history.clear();
+        resetDampedSpeed();
         g_rasterWorkspace.clear();
         g_sourceCache.clear();
         g_outputTextures.clear();
+        g_outputGlowTextures.clear();
         g_lastBlurBoxes.clear();
         g_inputHookNotified = false;
         g_motionCapturedNotified = false;
@@ -1124,10 +1417,10 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 
     if (g_debug) {
         HyprlandAPI::addNotification(handle,
-                                     "[hyprc-blur] v0.7.1 loaded (optimized exposure blur, V2 config plugin:cursor_blur:*).",
+                                     "[hyprc-blur] v0.14.2-vector-hull-clean loaded (merged PRs #9-#18 + 0.12.11-glow-seamless, V2 config plugin:cursor_blur:*).",
                                      CHyprColor{0.1, 0.75, 0.35, 1.0}, 5000);
     }
-    return {PLUGIN_NAME, "Native hyprpm motion blur plugin for the cursor", "GustavoSouzinas", PLUGIN_VERSION};
+    return {PLUGIN_NAME, "Native hyprpm motion blur & additive glow plugin for the cursor", "GustavoSouzinas", PLUGIN_VERSION};
 }
 
 APICALL EXPORT void PLUGIN_EXIT() {

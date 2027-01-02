@@ -208,7 +208,7 @@ static void testGaussianClampedEdges() {
     for (double& value : kernel)
         value /= sum;
 
-    for (const auto [width, height] : {std::pair{5, 3}, std::pair{1, 4}, std::pair{3, 1}}) {
+    for (const auto& [width, height] : {std::pair{5, 3}, std::pair{1, 4}, std::pair{3, 1}}) {
         std::vector<std::uint8_t> source(static_cast<std::size_t>(width * height * 4));
         for (int i = 0; i < width * height; ++i) {
             const auto alpha = static_cast<std::uint8_t>((i * 53 + 41) % 256);
@@ -234,6 +234,115 @@ static void testGaussianClampedEdges() {
     }
 }
 
+
+static void testGlowResolutionSigmaZeroAndBurn() {
+    std::vector<std::uint8_t> cursor(8 * 8 * 4, 0);
+    for (int y = 2; y <= 5; ++y) {
+        for (int x = 2; x <= 5; ++x) {
+            const auto i = static_cast<std::size_t>((y * 8 + x) * 4);
+            cursor[i + 0] = 255;
+            cursor[i + 1] = 255;
+            cursor[i + 2] = 255;
+            cursor[i + 3] = 255;
+        }
+    }
+    const auto prepared = hcb::prepareCursor(cursor.data(), 8, 8, 8, 8);
+
+    std::vector<hcb::RasterPoint> path;
+    for (int i = 0; i < 20; ++i)
+        path.push_back({4.0 + i * 3.0, 20.0, (i + 1.0) / 20.0});
+
+    hcb::RasterWorkspace ws;
+
+    // 1. Half-res glow (0.5)
+    hcb::GlowOptions halfOpts;
+    halfOpts.enabled = true;
+    halfOpts.sigma = 8.0;
+    halfOpts.opacity = 1.2;
+    halfOpts.burn = 1.5;
+    halfOpts.resolution = 0.5;
+    halfOpts.speedFactor = 1.0;
+    const auto halfRes = hcb::rasterizeMotionEffects(prepared, 100, 60, path, false, 0.0, 0.0, halfOpts, &ws);
+    assert(halfRes.blur.bgra.empty());
+    assert(halfRes.glow.width == 50 && halfRes.glow.height == 30);
+    assert(halfRes.glow.maxAlpha > 20);
+
+    // 2. Full-res glow (1.0)
+    hcb::GlowOptions fullOpts = halfOpts;
+    fullOpts.resolution = 1.0;
+    const auto fullRes = hcb::rasterizeMotionEffects(prepared, 100, 60, path, false, 0.0, 0.0, fullOpts, &ws);
+    assert(fullRes.glow.width == 100 && fullRes.glow.height == 60);
+    assert(fullRes.glow.maxAlpha > 20);
+
+    // 3. Zero-alloc steady state: second run keeps exact workspace buffer pointers
+    const auto* oct1Ptr = ws.glowOct1.data();
+    const auto* alphaPtr = ws.glowAlpha.data();
+    const auto fullRes2 = hcb::rasterizeMotionEffects(prepared, 100, 60, path, false, 0.0, 0.0, fullOpts, &ws);
+    assert(ws.glowOct1.data() == oct1Ptr);
+    assert(ws.glowAlpha.data() == alphaPtr);
+    assert(fullRes.glow.bgra == fullRes2.glow.bgra);
+
+    // 4. glow_sigma = 0.0 produces crisp non-empty anti-aliased glow ribbon
+    hcb::GlowOptions crispOpts = halfOpts;
+    crispOpts.sigma = 0.0;
+    const auto crispRes = hcb::rasterizeMotionEffects(prepared, 100, 60, path, false, 0.0, 0.0, crispOpts, &ws);
+    assert(crispRes.glow.maxAlpha > 20);
+
+    // 5. Higher burn brightens peak channel
+    hcb::GlowOptions lowBurn = halfOpts;
+    lowBurn.burn = 0.0;
+    hcb::GlowOptions highBurn = halfOpts;
+    highBurn.burn = 3.0;
+    const auto lowRes = hcb::rasterizeMotionEffects(prepared, 100, 60, path, false, 0.0, 0.0, lowBurn, &ws);
+    const auto highRes = hcb::rasterizeMotionEffects(prepared, 100, 60, path, false, 0.0, 0.0, highBurn, &ws);
+    assert(highRes.glow.maxAlpha >= lowRes.glow.maxAlpha);
+
+    // 6. Blur + glow combined produces both bitmaps
+    const auto both = hcb::rasterizeMotionEffects(prepared, 100, 60, path, true, 3.5, 0.3, halfOpts, &ws);
+    assert(both.blur.maxAlpha > 0 && both.blur.width == 100 && both.blur.height == 60);
+    assert(both.glow.maxAlpha > 0 && both.glow.width == 50 && both.glow.height == 30);
+
+    // 7. Blur-only in rasterizeMotionEffects matches rasterizeMotionBlur byte-for-byte
+    hcb::GlowOptions noGlow;
+    noGlow.enabled = false;
+    const auto blurRef = hcb::rasterizeMotionBlur(prepared, 100, 60, path, 3.5, 0.3, &ws);
+    const auto blurFx = hcb::rasterizeMotionEffects(prepared, 100, 60, path, true, 3.5, 0.3, noGlow, &ws);
+    assert(blurRef.bgra == blurFx.blur.bgra);
+    assert(blurRef.maxAlpha == blurFx.blur.maxAlpha);
+}
+
+
+static void testVectorHullGlowTrail() {
+    // 16x16 asymmetric triangle arrow cursor
+    std::vector<std::uint8_t> arrow(16 * 16 * 4, 0);
+    for (int y = 0; y < 14; ++y) {
+        for (int x = 0; x <= y && x < 10; ++x) {
+            const auto i = static_cast<std::size_t>((y * 16 + x) * 4);
+            arrow[i + 0] = 255;
+            arrow[i + 1] = 255;
+            arrow[i + 2] = 255;
+            arrow[i + 3] = 255;
+        }
+    }
+    const auto prepared = hcb::prepareCursor(arrow.data(), 16, 16, 16, 16);
+    assert(prepared.hull.size() >= 3 && prepared.hull.size() <= 16);
+
+    std::vector<hcb::RasterPoint> path;
+    for (int i = 0; i < 30; ++i)
+        path.push_back({20.0 + i * 4.0, 40.0 + std::sin(i * 0.2) * 10.0, (i + 1.0) / 30.0});
+
+    hcb::GlowOptions opts;
+    opts.enabled = true;
+    opts.sigma = 8.0;
+    opts.opacity = 1.2;
+    opts.burn = 1.5;
+    opts.resolution = 0.5;
+    hcb::RasterWorkspace ws;
+    const auto bmp = hcb::rasterizeGlowTrailHull(180, 100, path, prepared, opts, 1.0, &ws);
+    assert(bmp.width == 90 && bmp.height == 50);
+    assert(bmp.maxAlpha > 30);
+}
+
 int main() {
     testGaussianClampedEdges();
     testStationaryCursorGetsSpatialBlur();
@@ -252,7 +361,9 @@ int main() {
     }
 
     testAfterimageHeadOpacityAndOrientation();
-    std::cout << "blur_rasterizer: all tests passed\n";
     testPreparedCursorCache();
+    testGlowResolutionSigmaZeroAndBurn();
+    testVectorHullGlowTrail();
+    std::cout << "blur_rasterizer: all tests passed\n";
     return 0;
 }
