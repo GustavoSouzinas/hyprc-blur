@@ -14,7 +14,7 @@ TEST_CXXFLAGS := -std=c++20 -O2 -Wall -Wextra -Wpedantic
 HYPR_CFLAGS := $(shell pkg-config --cflags hyprland 2>/dev/null)
 HYPR_LIBS := $(shell pkg-config --libs hyprland 2>/dev/null)
 
-.PHONY: all plugin test clean inspect
+.PHONY: all plugin test benchmark clean inspect
 
 all: plugin
 
@@ -40,6 +40,12 @@ test: $(TEST_BIN) $(RASTER_TEST_BIN) $(PATH_TEST_BIN)
 	./$(TEST_BIN)
 	./$(RASTER_TEST_BIN)
 	./$(PATH_TEST_BIN)
+
+$(BUILD_DIR)/rasterizer_benchmark: benchmarks/rasterizer_benchmark.cpp src/blur_rasterizer.cpp src/blur_rasterizer.hpp | $(BUILD_DIR)
+	$(CXX) $(TEST_CXXFLAGS) -Isrc benchmarks/rasterizer_benchmark.cpp src/blur_rasterizer.cpp -o $@
+
+benchmark: $(BUILD_DIR)/rasterizer_benchmark
+	./$(BUILD_DIR)/rasterizer_benchmark
 
 inspect:
 	./scripts/inspect.sh

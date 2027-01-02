@@ -208,10 +208,12 @@ static void testGaussianClampedEdges() {
     for (double& value : kernel)
         value /= sum;
 
-    for (const auto [width, height] : {std::pair{5, 3}, std::pair{1, 4}, std::pair{3, 1}}) {
+    for (const auto [width, height] : {std::pair{5, 3}, std::pair{1, 4}, std::pair{3, 1}, std::pair{19, 13}}) {
         std::vector<std::uint8_t> source(static_cast<std::size_t>(width * height * 4));
         for (int i = 0; i < width * height; ++i) {
-            const auto alpha = static_cast<std::uint8_t>((i * 53 + 41) % 256);
+            const bool sparse = width == 19;
+            const auto alpha = static_cast<std::uint8_t>(sparse && i != 0 && i != 123 && i != width * height - 1
+                ? 0 : (i * 53 + 41) % 256);
             for (int c = 0; c < 4; ++c)
                 source[static_cast<std::size_t>(i * 4 + c)] = alpha;
         }

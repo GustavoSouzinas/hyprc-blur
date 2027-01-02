@@ -92,16 +92,33 @@ void gaussianBlur(std::vector<PixelF>& pixels, std::vector<PixelF>& temp,
     const int radius = static_cast<int>(kernel.size() / 2);
     temp.assign(pixels.size(), PixelF{});
 
-    // Gather from clamped source coordinates. Clamping scatter destinations
-    // changes the weights near edges for kernels wider than three pixels.
+    // Track the nonzero support of each column after the horizontal pass.
+    // Keep the original kernel order and clamped source coordinates.
+    std::vector<int> firstY(static_cast<std::size_t>(width), height);
+    std::vector<int> lastY(static_cast<std::size_t>(width), -1);
     for (int y = 0; y < height; ++y) {
         const std::size_t row = static_cast<std::size_t>(y) * width;
+        int first = width, last = -1;
         for (int x = 0; x < width; ++x) {
+            if (pixels[row + static_cast<std::size_t>(x)].a > 0.F) {
+                first = std::min(first, x);
+                last = x;
+            }
+        }
+        if (last < 0)
+            continue;
+        for (int x = std::max(0, first - radius); x <= std::min(width - 1, last + radius); ++x) {
             auto& dst = temp[row + static_cast<std::size_t>(x)];
-            for (int k = -radius; k <= radius; ++k) {
+            const int begin = first == 0 ? -radius : std::max(-radius, first - x);
+            const int end = last == width - 1 ? radius : std::min(radius, last - x);
+            for (int k = begin; k <= end; ++k) {
                 const auto& src = pixels[row + static_cast<std::size_t>(std::clamp(x + k, 0, width - 1))];
                 if (src.a > 0.F)
                     addPixel(dst, src, kernel[static_cast<std::size_t>(k + radius)]);
+            }
+            if (dst.a > 0.F) {
+                firstY[static_cast<std::size_t>(x)] = std::min(firstY[static_cast<std::size_t>(x)], y);
+                lastY[static_cast<std::size_t>(x)] = y;
             }
         }
     }
@@ -109,8 +126,14 @@ void gaussianBlur(std::vector<PixelF>& pixels, std::vector<PixelF>& temp,
     pixels.assign(temp.size(), PixelF{});
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
+            const int first = firstY[static_cast<std::size_t>(x)];
+            const int last = lastY[static_cast<std::size_t>(x)];
+            if (last < 0 || y < first - radius || y > last + radius)
+                continue;
             auto& dst = pixels[static_cast<std::size_t>(y) * width + x];
-            for (int k = -radius; k <= radius; ++k) {
+            const int begin = first == 0 ? -radius : std::max(-radius, first - y);
+            const int end = last == height - 1 ? radius : std::min(radius, last - y);
+            for (int k = begin; k <= end; ++k) {
                 const auto& src = temp[static_cast<std::size_t>(std::clamp(y + k, 0, height - 1)) * width + x];
                 if (src.a > 0.F)
                     addPixel(dst, src, kernel[static_cast<std::size_t>(k + radius)]);
