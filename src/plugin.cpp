@@ -121,23 +121,23 @@ bool g_enabled = true;
 bool g_hideCursorOnMotion = true;
 double g_hideSpeed = 830.0;
 hcb::GlowOptions g_glow{
-    .enabled = false,
-    .colorRGB = 0x00FF55,
+    .enabled = true,
+    .colorRGB = 0xFFFF00,
     .coreColorRGB = 0xFFFFFF,
-    .tailColorRGB = 0x6B1A8B,
-    .sigma = 8.0,
-    .opacity = 1.2,
-    .burn = 1.5,
+    .tailColorRGB = 0xFF00FF,
+    .sigma = 0.9,
+    .opacity = 1.0,
+    .burn = 0.9,
     .trailEnabled = true,
     .trailWidth = 6.0,
     .speedFactor = 1.0,
-    .resolution = 0.5,
+    .resolution = 1.0,
 };
-double g_glowLength = 220.0;
-std::chrono::milliseconds g_glowFadeTime{45};
-double g_glowMinSpeed = 200.0;
+double g_glowLength = 290.0;
+std::chrono::milliseconds g_glowFadeTime{140};
+double g_glowMinSpeed = 300.0;
 double g_glowFullSpeed = 1400.0;
-double g_speedDampingMs = 18.0;
+double g_speedDampingMs = 120.0;
 bool g_debug = false;
 V2ConfigValues g_cfg;
 
