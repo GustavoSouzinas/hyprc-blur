@@ -167,20 +167,16 @@ MotionState MotionHistory::state(TimePoint now) const {
     if (m_points.size() < 2)
         return result;
 
-    // Use the most recent non-zero interval to estimate pointer velocity.
+    // Estimate over a short window so high-rate devices do not fall below
+    // the displacement threshold on every individual event.
     const MotionPoint& current = m_points.back();
-    auto previous = m_points.rbegin();
-    ++previous;
-    while (previous != m_points.rend() && current.time - previous->time <= Clock::duration::zero())
-        ++previous;
-    if (previous == m_points.rend())
-        return result;
-
-    const double dt = std::chrono::duration<double>(current.time - previous->time).count();
+    const auto window = std::min(m_config.exposure, std::chrono::milliseconds{4});
+    const auto start = std::max(m_points.front().time, current.time - window);
+    const double dt = std::chrono::duration<double>(current.time - start).count();
     if (dt <= 0.0)
         return result;
 
-    const Vec2 delta = subtract(current.position, previous->position);
+    const Vec2 delta = subtract(current.position, interpolate(start));
     result.velocity = multiply(delta, 1.0 / dt);
     result.speed = length(result.velocity);
 
