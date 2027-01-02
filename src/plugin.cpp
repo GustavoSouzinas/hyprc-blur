@@ -102,6 +102,7 @@ bool g_debug = false;
 V2ConfigValues g_cfg;
 
 CFunctionHook* g_inputHook = nullptr;
+CFunctionHook* g_absoluteInputHook = nullptr;
 CFunctionHook* g_renderHook = nullptr;
 CHyprSignalListener g_configReloadListener;
 CHyprSignalListener g_monitorAddedListener;
@@ -169,6 +170,7 @@ CHyprSignalListener g_cursorChangedListener;
 std::unordered_map<std::string, OutputTextureCache> g_outputTextures;
 
 using OnMouseMovedFn = void (*)(CInputManager*, IPointer::SMotionEvent);
+using OnMouseWarpFn = void (*)(CInputManager*, IPointer::SMotionAbsoluteEvent);
 using RenderSoftwareCursorsFn = void (*)(Pointer::CPointerManager*, Render::CRenderContext&, PHLMONITOR,
                                           const Time::steady_tp&, CRegion&, std::optional<Vector2D>, bool, bool);
 
@@ -955,6 +957,30 @@ void hkOnMouseMoved(CInputManager* self, IPointer::SMotionEvent event) {
     }
 }
 
+void hkOnMouseWarp(CInputManager* self, IPointer::SMotionAbsoluteEvent event) {
+    const auto original = reinterpret_cast<OnMouseWarpFn>(g_absoluteInputHook->m_original);
+    original(self, event);
+    if (!g_pluginActive || !g_enabled || !Pointer::mgr())
+        return;
+
+    const auto now = hcb::Clock::now();
+    g_history.push(toHcb(Pointer::mgr()->untransformedPosition()), now);
+    if (g_debug && !g_inputHookNotified) {
+        g_inputHookNotified = true;
+        reportStageOnce("input-hook", "input motion hook reached.");
+    }
+    if (g_debug && !g_motionCapturedNotified && g_history.size() >= 2) {
+        g_motionCapturedNotified = true;
+        reportStageOnce("motion-captured", "pointer motion history captured.");
+    }
+    if (g_history.state(now).intensity > 0.001) {
+        addDamageForTrail();
+        armFadeTimer();
+    } else if (!g_lastBlurBoxes.empty()) {
+        damageLastBlurBoxes();
+    }
+}
+
 // In hide-on-motion mode the replacement includes a full-opacity cursor head
 // and sends surface feedback. Failed submissions use the native renderer.
 void hkRenderSoftwareCursorsFor(Pointer::CPointerManager* self, Render::CRenderContext& ctx, PHLMONITOR monitor,
@@ -1026,6 +1052,8 @@ void cleanup() {
 
     if (g_renderHook)
         g_renderHook->unhook();
+    if (g_absoluteInputHook)
+        g_absoluteInputHook->unhook();
     if (g_inputHook)
         g_inputHook->unhook();
     g_renderHook = nullptr;
@@ -1108,6 +1136,8 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
 
         g_inputHook = createHook(handle, "onMouseMoved", "CInputManager::onMouseMoved(",
                                  reinterpret_cast<void*>(&hkOnMouseMoved));
+        g_absoluteInputHook = createHook(handle, "onMouseWarp", "CInputManager::onMouseWarp(",
+                                         reinterpret_cast<void*>(&hkOnMouseWarp));
         g_renderHook = createHook(handle, "renderSoftwareCursorsFor", "Pointer::CPointerManager::renderSoftwareCursorsFor(",
                                   reinterpret_cast<void*>(&hkRenderSoftwareCursorsFor));
         g_pluginActive = true;
